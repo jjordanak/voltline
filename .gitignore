@@ -1,0 +1,3 @@
+# Local build-process files (workflow scripts with machine paths, lead notes)
+tools/wf-*.js
+docs/PLAN.md

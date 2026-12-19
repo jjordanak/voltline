@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Voltline">
+  <!-- Voltline app icon: three glowing slot rails sweeping through a banked curve at night, and a volt-yellow car
+       wedge riding the middle rail with its sparks. Original artwork, drawn for this game. -->
+  <defs>
+    <radialGradient id="bg" cx="0.34" cy="0.24" r="1.05">
+      <stop offset="0" stop-color="#1C2540"/>
+      <stop offset="0.55" stop-color="#0A0E1A"/>
+      <stop offset="1" stop-color="#05070D"/>
+    </radialGradient>
+    <linearGradient id="deck" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#0D1222"/>
+      <stop offset="1" stop-color="#161D33"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <!-- the deck: a wide dark ribbon under the rails -->
+  <path d="M-20 470 C 150 470 262 400 300 262 C 326 168 392 110 540 96" fill="none" stroke="url(#deck)" stroke-width="212" stroke-linecap="butt"/>
+  <path d="M-20 470 C 150 470 262 400 300 262 C 326 168 392 110 540 96" fill="none" stroke="#05070D" stroke-opacity="0.55" stroke-width="214" stroke-dasharray="2 26"/>
+  <!-- rails: glow underneath, bright core on top -->
+  <g fill="none" stroke-linecap="round" filter="url(#glow)" opacity="0.9">
+    <path d="M-20 404 C 118 404 204 352 236 240 C 268 124 352 48 540 30" stroke="#2DE2FF" stroke-width="20"/>
+    <path d="M-20 470 C 150 470 262 400 300 262 C 326 168 392 110 540 96" stroke="#D9FF3A" stroke-width="22"/>
+    <path d="M-20 536 C 186 536 322 446 364 286 C 386 204 434 172 540 162" stroke="#FF3DAE" stroke-width="20"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M-20 404 C 118 404 204 352 236 240 C 268 124 352 48 540 30" stroke="#2DE2FF" stroke-width="9"/>
+    <path d="M-20 470 C 150 470 262 400 300 262 C 326 168 392 110 540 96" stroke="#D9FF3A" stroke-width="10"/>
+    <path d="M-20 536 C 186 536 322 446 364 286 C 386 204 434 172 540 162" stroke="#FF3DAE" stroke-width="9"/>
+    <path d="M-20 404 C 118 404 204 352 236 240 C 268 124 352 48 540 30" stroke="#EFFFFF" stroke-width="2.5"/>
+    <path d="M-20 470 C 150 470 262 400 300 262 C 326 168 392 110 540 96" stroke="#FFFFF0" stroke-width="3"/>
+    <path d="M-20 536 C 186 536 322 446 364 286 C 386 204 434 172 540 162" stroke="#FFF0FA" stroke-width="2.5"/>
+  </g>
+  <!-- the car: a wedge on the middle rail at the apex, nose pointing up the track, tail stepped out (the edge) -->
+  <g transform="translate(300 262) rotate(-62)">
+    <ellipse cx="6" cy="0" rx="92" ry="52" fill="#D9FF3A" opacity="0.22" filter="url(#glow)"/>
+    <!-- sparks thrown from the guide -->
+    <g stroke="#FFF7C2" stroke-linecap="round" stroke-width="5" opacity="0.95">
+      <path d="M-70 30 l-34 22"/>
+      <path d="M-78 12 l-44 8"/>
+      <path d="M-60 44 l-18 34"/>
+      <path d="M-92 40 l-22 6" stroke-width="4"/>
+    </g>
+    <g transform="rotate(11)">
+      <!-- wheels -->
+      <g fill="#05070D">
+        <rect x="-58" y="-48" width="34" height="16" rx="5"/>
+        <rect x="-58" y="32" width="34" height="16" rx="5"/>
+        <rect x="26" y="-47" width="32" height="15" rx="5"/>
+        <rect x="26" y="32" width="32" height="15" rx="5"/>
+      </g>
+      <path d="M-68 -36 L 26 -40 Q 72 -32 84 0 Q 72 32 26 40 L -68 36 Q -76 0 -68 -36 Z" fill="#05070D" opacity="0.6" transform="translate(4 8)" filter="url(#soft)"/>
+      <path d="M-68 -36 L 26 -40 Q 72 -32 84 0 Q 72 32 26 40 L -68 36 Q -76 0 -68 -36 Z" fill="#D9FF3A"/>
+      <!-- bonnet crease and centre stripe -->
+      <path d="M-70 -5 L 84 -4 L 84 4 L -70 5 Z" fill="#0A0E1A" opacity="0.85"/>
+      <!-- glass: windscreen, roof, rear window -->
+      <path d="M-44 -27 L 14 -28 Q 34 -16 36 0 Q 34 16 14 28 L -44 27 Q -50 0 -44 -27 Z" fill="#0A0E1A"/>
+      <path d="M-30 -19 L 6 -20 Q 12 -10 12 0 Q 12 10 6 20 L -30 19 Q -33 0 -30 -19 Z" fill="#D9FF3A"/>
+      <path d="M14 -28 Q 34 -16 36 0 L 24 0 Q 23 -12 12 -21 Z" fill="#2DE2FF" opacity="0.55"/>
+      <!-- tail light bar and headlights -->
+      <rect x="-77" y="-30" width="9" height="60" rx="3" fill="#FF4258"/>
+      <circle cx="72" cy="-20" r="7.5" fill="#FFFFFF"/>
+      <circle cx="72" cy="20" r="7.5" fill="#FFFFFF"/>
+    </g>
+  </g>
+</svg>

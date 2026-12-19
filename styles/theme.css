@@ -1,0 +1,221 @@
+/* Voltline — design tokens and base typography (04 §2). Owner: UI engineer A.
+   Every colour, size, duration and layer used by the DOM UI comes from a custom property defined here.
+   Root classes set by src/ui/ui.js on <html>:
+     .vl-reduce-motion   "Reduce motion" setting (the media query below does the same)
+     .vl-high-contrast   "High-contrast cues" setting (04 §2.1: amber -> #FFD23D, green -> arc, thicker shapes)
+     .vl-glass-blur      quality tier High: panels may use backdrop-filter (never in the race HUD)
+     .vl-landscape-short orientation landscape with a short viewport (phones on their side) */
+
+:root {
+  /* ---- 2.1 brand and UI palette ---- */
+  --vl-ink-0: #05070D;
+  --vl-ink-1: #0A0E1A;
+  --vl-ink-2: #121829;
+  --vl-ink-3: #1C2540;
+  --vl-line: #2B3760;
+  --vl-text: #F3F6FF;
+  --vl-text-2: #A9B4D0;
+  --vl-text-3: #6B7696;
+  --vl-volt: #D9FF3A;
+  --vl-volt-hi: #F0FF8A;
+  --vl-volt-ink: #0C1000;
+  --vl-arc: #2DE2FF;
+  --vl-pulse: #FF3DAE;
+  --vl-amber: #FFAA1F;
+  --vl-red: #FF4258;
+  --vl-green: #3DFF9A;
+  --vl-coin: #FFC83D;
+  --vl-violet: #9B6CFF;
+
+  /* panel fills over the live 3D canvas (78 % with blur, 88 % without, 100 % over nothing) */
+  --vl-panel: rgba(10, 14, 26, 0.88);
+  --vl-panel-blur: rgba(10, 14, 26, 0.78);
+  --vl-card: rgba(18, 24, 41, 0.92);
+  --vl-scrim: rgba(5, 7, 13, 0.72);
+  --vl-scrim-soft: linear-gradient(180deg, rgba(5, 7, 13, 0.80) 0%, rgba(5, 7, 13, 0.35) 30%, rgba(5, 7, 13, 0.35) 62%, rgba(5, 7, 13, 0.88) 100%);
+
+  /* textures: hatching = locked / over the limit (04 §2.1 "never colour alone"); the three lane rails */
+  --vl-hatch: repeating-linear-gradient(-55deg, rgba(107, 118, 150, 0.20) 0 2px, transparent 2px 8px);
+  --vl-rails: linear-gradient(180deg, var(--vl-arc) 0 2px, transparent 2px 6px, var(--vl-pulse) 6px 8px, transparent 8px 12px, var(--vl-volt) 12px 14px);
+  --vl-shadow-text: 0 1px 2px rgba(5, 7, 13, 0.95), 0 0 12px rgba(5, 7, 13, 0.7);
+
+  /* ---- fixed semantic sets ---- */
+  --vl-medal-1: #D08A4E;  /* bronze */
+  --vl-medal-2: #CBD5E6;  /* silver */
+  --vl-medal-3: #FFC83D;  /* gold */
+  --vl-medal-4: #D9FF3A;  /* volt */
+  --vl-class-C: #3DDC97;
+  --vl-class-B: #2DB8FF;
+  --vl-class-A: #B07CFF;
+  --vl-class-S: #FF6A3D;
+  --vl-sev-1: #3DFF9A;
+  --vl-sev-2: #B8FF3D;
+  --vl-sev-3: #FFD23D;
+  --vl-sev-4: #FF8A2A;
+  --vl-sev-5: #FF4258;
+  --vl-tier-0: #D08A4E;
+  --vl-tier-1: #CBD5E6;
+  --vl-tier-2: #FFC83D;
+  --vl-tier-3: #7FE7E0;
+  --vl-tier-4: #8FB8FF;
+  --vl-tier-5: #D9FF3A;
+  /* venue accents (league map, event cards) */
+  --vl-venue-workshop: #FFAA1F;
+  --vl-venue-arcade: #FF3DAE;
+  --vl-venue-rooftop: #9B6CFF;
+  --vl-venue-canyon: #FF6A3D;
+  --vl-venue-icecave: #7FE7E0;
+  --vl-venue-finale: #D9FF3A;
+
+  /* ---- scale: 1u = 1 CSS px at the 390-wide portrait reference ---- */
+  --u: clamp(0.86px, min(calc(100vw / 390), calc(100vh / 700)), 1.2px);
+  --tap: max(44px, calc(48 * var(--u)));        /* minimum touch target */
+  --gap-1: calc(4 * var(--u));
+  --gap-2: calc(8 * var(--u));
+  --gap-3: calc(12 * var(--u));
+  --gap-4: calc(16 * var(--u));
+  --gap-5: calc(24 * var(--u));
+  --gap-6: calc(32 * var(--u));
+  --chamfer: calc(10 * var(--u));
+  --rail-w: calc(2 * var(--u));
+
+  /* ---- 2.2 type ---- */
+  --vl-font-display: "Avenir Next Condensed", "DIN Condensed", "Bahnschrift", "Roboto Condensed", "sans-serif-condensed",
+    "Arial Narrow", "Nimbus Sans Narrow", "Liberation Sans Narrow", system-ui, sans-serif;
+  --vl-font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --fs-display-xl: calc(56 * var(--u));  --lh-display-xl: calc(52 * var(--u));
+  --fs-display-l: calc(34 * var(--u));   --lh-display-l: calc(36 * var(--u));
+  --fs-display-m: calc(24 * var(--u));   --lh-display-m: calc(26 * var(--u));
+  --fs-display-s: calc(17 * var(--u));   --lh-display-s: calc(20 * var(--u));
+  --fs-body-m: max(14px, calc(15 * var(--u)));  --lh-body-m: 1.4;
+  --fs-body-s: max(12px, calc(13 * var(--u)));  --lh-body-s: 1.38;
+  --fs-caption: max(11px, calc(11 * var(--u))); --lh-caption: 1.27;
+
+  /* ---- motion (all transitions under 250 ms; count-ups are not transitions) ---- */
+  --t-press: 80ms;
+  --t-fade: 120ms;
+  --t-enter: 160ms;
+  --t-slide: 160ms;
+  --t-sheet: 220ms;
+  --t-count: 600ms;
+  --t-stagger: 30ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --enter-x: calc(24 * var(--u));
+  --enter-y: calc(16 * var(--u));
+
+  /* ---- layers (the HUD of styles/hud.css sits at 10) ---- */
+  --z-canvas: 0;
+  --z-hud: 10;
+  --z-screen: 20;
+  --z-sheet: 30;
+  --z-tutorial: 35;
+  --z-toast: 40;
+  --z-veil: 50;
+
+  /* ---- safe area ---- */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+
+  color-scheme: dark;
+}
+
+.vl-high-contrast {
+  --vl-amber: #FFD23D;
+  --vl-green: #2DE2FF;
+  --rail-w: calc(3 * var(--u));
+}
+
+.vl-reduce-motion {
+  --t-enter: 80ms;
+  --t-slide: 0ms;
+  --t-sheet: 80ms;
+  --t-stagger: 0ms;
+  --enter-x: 0px;
+  --enter-y: 0px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-enter: 80ms;
+    --t-slide: 0ms;
+    --t-sheet: 80ms;
+    --t-stagger: 0ms;
+    --enter-x: 0px;
+    --enter-y: 0px;
+  }
+}
+
+/* ---- base ---- */
+html, body {
+  margin: 0;
+  background: var(--vl-ink-0);
+  color: var(--vl-text);
+  font-family: var(--vl-font-body);
+  font-size: var(--fs-body-m);
+  line-height: var(--lh-body-m);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+.vl-ui, .vl-ui * { box-sizing: border-box; }
+.vl-ui {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  font-variant-numeric: tabular-nums;
+}
+.vl-ui input, .vl-ui textarea { -webkit-user-select: text; user-select: text; }
+:where(.vl-ui) button { font: inherit; color: inherit; }
+
+/* ---- type roles ---- */
+.vl-display {
+  font-family: var(--vl-font-display);
+  font-weight: 800;
+  font-stretch: condensed;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.vl-slant { display: inline-block; transform: skewX(-8deg); transform-origin: 0 100%; }
+/* one line that ends in an ellipsis instead of overflowing; display text is slanted as a whole block */
+.vl-1l { display: block; min-width: 0; max-width: 100%; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vl-display.vl-1l { transform: skewX(-8deg); transform-origin: 0 100%; padding-right: 0.12em; }
+/* two lines, then the ellipsis: for names that must be read whole (R2-UI-10) */
+.vl-2l { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; max-width: 100%; margin: 0; overflow: hidden; overflow-wrap: break-word; }
+.vl-display.vl-2l { transform: skewX(-8deg); transform-origin: 0 100%; padding-right: 0.12em; }
+.vl-d-xl { font-size: var(--fs-display-xl); line-height: var(--lh-display-xl); }
+.vl-d-l { font-size: var(--fs-display-l); line-height: var(--lh-display-l); }
+.vl-d-m { font-size: var(--fs-display-m); line-height: var(--lh-display-m); }
+.vl-d-s { font-size: var(--fs-display-s); line-height: var(--lh-display-s); }
+.vl-body-m { font-size: var(--fs-body-m); line-height: var(--lh-body-m); }
+.vl-body-s { font-size: var(--fs-body-s); line-height: var(--lh-body-s); }
+.vl-caption {
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+  color: var(--vl-text-2);
+}
+.vl-t2 { color: var(--vl-text-2); }
+.vl-t3 { color: var(--vl-text-3); font-weight: 700; }
+.vl-amber-c { color: var(--vl-amber); }
+.vl-violet-c { color: var(--vl-violet); }
+.vl-volt-c { color: var(--vl-volt); }
+.vl-arc-c { color: var(--vl-arc); }
+.vl-coin-c { color: var(--vl-coin); }
+.vl-red-c { color: var(--vl-red); }
+.vl-green-c { color: var(--vl-green); }
+.vl-pulse-c { color: var(--vl-pulse); }
+
+/* ---- fixed-cell numerals: every character in its own cell so digits never jitter (04 §2.2) ---- */
+.vl-num { display: inline-flex; white-space: nowrap; font-family: var(--vl-font-display); font-weight: 800; font-stretch: condensed; }
+.vl-num > i { font-style: normal; display: inline-block; width: 0.58em; text-align: center; }
+.vl-num > i.p { width: 0.30em; }
+.vl-num > i.w { width: auto; padding: 0 0.04em; }
+
+.vl-sr {
+  position: absolute !important;
+  width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}

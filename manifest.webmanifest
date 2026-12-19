@@ -1,0 +1,29 @@
+{
+  "name": "Voltline",
+  "short_name": "Voltline",
+  "description": "Slot racing on the edge of grip: hold to go, lift before the corner, ride the sparks. Career, Time Attack, ranked ladder, daily challenge and two-player versus. Plays offline.",
+  "id": "voltline/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#05070D",
+  "theme_color": "#05070D",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["games", "entertainment"],
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "screenshots": [
+    { "src": "icons/screenshot-1.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "Wheel to wheel at the Grand Volt finale, sparks off the edge of grip" },
+    { "src": "icons/screenshot-2.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "A three-car pack into a crest on the canyon track Dry Wash" },
+    { "src": "icons/screenshot-3.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "Leading through the ice cave on Glacier Helix" }
+  ]
+}

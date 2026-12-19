@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Renders icons/icon.svg at the size of the viewport, for tools/render-icons.sh (which screenshots this page
+     through tools/shot.py at each PNG size). ?inner=0.8 shrinks the artwork (maskable icons keep a safe zone);
+     ?bg=#rrggbb is the colour around it. Sets window.__vl.ready when the image has loaded. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voltline icon</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  img { display: block; }
+</style>
+</head>
+<body>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const inner = Math.max(0.3, Math.min(1, Number(q.get('inner')) || 1));
+document.body.style.background = q.get('bg') || '#05070D';
+const img = new Image();
+const side = Math.min(innerWidth, innerHeight) * inner;
+img.width = side;
+img.height = side;
+img.onload = () => { window.__vl = { ready: true }; };
+img.src = '../icons/icon.svg';
+document.body.appendChild(img);
+</script>
+</body>
+</html>

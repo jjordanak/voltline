@@ -1,0 +1,389 @@
+<!doctype html>
+<!-- Standalone harness for the car models (src/render/cars.js). Builds its own minimal Three.js scene with studio
+     lighting; it does not use the game renderer.
+
+     car.html?car=<id>&paint=&paint2=&livery=&finish=&glow=&number=&view=front|side|rear|top|three-quarter|rear-quarter|chase
+     car.html?sheet=1[&view=...]            all ten cars in a grid (default looks unless paint/finish/... are given)
+     car.html?car=<id>&cycle=livery|finish|paint|glow   one car in every livery / finish / paint / rail glow
+     car.html?car=<id>&atlas=1[&paint=...]  the car's three canvases (albedo, ORM, light mask) and the wheel atlas, flat
+     Extras: &ghost=1 (hologram) &brake=0..1 &boost=0..1 &edge=0..1 &over=1 &t=<renderTime s> &slide=<deg>
+             &speed=<m/s> &travel=<m> &tumble=<s since deslot> &lod=1 &bloom=0 &az=&el=&dist= &live=1 (keep animating)
+             &proxy=1 (show the mirrored reflection proxy; add &floor=0 to see it under the floor)
+             &hook=1 (exercise the shader hook with a test light pool) &exposure= &bloomK= &fov=
+     Sets window.__vl.ready when the picture is final; window.__vl.info has triangle counts and draw calls. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voltline car preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070D; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .label { position: absolute; transform: translate(-50%, 0); color: #F3F6FF; font: 700 11px/1.2 system-ui, sans-serif;
+    letter-spacing: 0.06em; text-transform: uppercase; text-align: center; white-space: nowrap; pointer-events: none; }
+  .label small { display: block; font-weight: 500; color: #A9B4D0; letter-spacing: 0.02em; text-transform: none; }
+  #hud { position: absolute; left: 8px; top: 6px; color: #A9B4D0; font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+</style>
+<script type="importmap">{ "imports": { "three": "../../lib/three.module.js" } }</script>
+</head>
+<body>
+<div id="hud"></div>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from '../../lib/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from '../../lib/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from '../../lib/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from '../../lib/addons/postprocessing/ShaderPass.js';
+import { createCarFactory, GUIDE_X, REFLECTION_LAYER } from '../../src/render/cars.js';
+import { CAR_DEF_IDS, getCarDef } from '../../src/render/geom/carDefs.js';
+import { PAINTS, FINISHES, LIVERIES, RAILS, resolvePaint, resolveFinish, resolveLivery, defaultLook } from '../../src/render/cosmetics.js';
+import { paintCarTextures, paintWheelAtlas } from '../../src/render/carAtlas.js';
+
+window.__vl = { ready: false, info: {} };
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) && q.get(k) !== '' && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+const str = (k) => (q.has(k) && q.get(k) !== '' ? q.get(k) : undefined);
+const turn = q.get('turn') === '1'; // one car seen from six sides
+const cycle = ['livery', 'finish', 'paint', 'glow'].includes(q.get('cycle')) ? q.get('cycle') : null;
+const sheet = q.get('sheet') === '1' || turn || !!cycle;
+const view = str('view') || 'three-quarter';
+const MAX_CARS = 44;
+
+function runAtlas() {
+  // Flat view of the canvases: no 3D at all.
+  const id = CAR_DEF_IDS.includes(str('car')) ? str('car') : 'nib';
+  const d = defaultLook(id);
+  const t = paintCarTextures({
+    def: getCarDef(id), paint: resolvePaint(str('paint') ?? d.paint, d.paint), paint2: resolvePaint(str('paint2') ?? d.paint2, d.paint2),
+    finish: resolveFinish(str('finish') ?? d.finish), livery: resolveLivery(str('livery') ?? d.livery, id), number: str('number') ?? 7,
+  });
+  const w = paintWheelAtlas(512);
+  document.body.style.overflow = 'auto';
+  document.body.style.background = '#20242e';
+  for (const c of [t.albedo, t.orm, t.mask, w.albedo, w.orm]) {
+    c.style.cssText = 'display:inline-block;width:auto;height:auto;margin:4px;image-rendering:pixelated;vertical-align:top';
+    document.body.appendChild(c);
+  }
+  window.__vl.ready = true;
+}
+
+function run3d() {
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.NoToneMapping; // the final pass below tone-maps exactly like the game (04 §7.4)
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#05070D');
+  scene.fog = new THREE.FogExp2('#05070D', 0.012);
+
+  // Studio environment (04 §9.9): three emissive strip lights on a dark vertical gradient, baked to a PMREM cube.
+  {
+    const env = new THREE.Scene();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(40, 24, 12), new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      vertexShader: 'varying vec3 vP; void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'varying vec3 vP; void main() { float h = normalize(vP).y * 0.5 + 0.5; gl_FragColor = vec4(mix(vec3(0.004, 0.006, 0.012), vec3(0.03, 0.045, 0.09), h), 1.0); }',
+    }));
+    env.add(dome);
+    const strip = (x, y, z, w, d, k, col = [1, 1, 1]) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.1, d), new THREE.MeshBasicMaterial({ color: new THREE.Color(col[0] * k, col[1] * k, col[2] * k) }));
+      m.position.set(x, y, z);
+      m.lookAt(0, 0.5, 0);
+      m.rotateX(Math.PI / 2);
+      env.add(m);
+    };
+    strip(0, 7, 0, 14, 1.4, 3.2);
+    strip(-8, 5, 3, 12, 1.0, 2.6);
+    strip(8, 5, -3, 12, 1.0, 2.6);
+    strip(0, 2.5, -12, 10, 1.0, 1.6, [0.55, 0.8, 1]);
+    strip(0, 2.0, 12, 10, 0.8, 1.2, [1, 0.6, 0.85]);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(env, 0.03).texture;
+    pmrem.dispose();
+  }
+  scene.add(new THREE.HemisphereLight('#7f93c8', '#10131c', 0.9));
+  const key = new THREE.DirectionalLight('#ffffff', 2.0);
+  key.position.set(-4, 10, -5);
+  scene.add(key);
+
+  const factory = createCarFactory(THREE, { maxWheels: 176 });
+  factory.setRimColor('#2a4a80');
+  scene.add(factory.wheels);
+
+  if (q.get('hook') === '1') {
+    // Exercise the hook the render core will use: one light pool added to the diffuse irradiance, and to the hologram.
+    const pool = { uVlPoolPos: { value: new THREE.Vector3(0, 0, 2.2) }, uVlPoolCol: { value: new THREE.Color(3.0, 0.2, 1.6) }, uVlPoolR: { value: 2.2 } };
+    factory.setShaderHook((shader, kind) => {
+      Object.assign(shader.uniforms, pool);
+      const pars = 'uniform vec3 uVlPoolPos; uniform vec3 uVlPoolCol; uniform float uVlPoolR;\n'
+        + 'vec3 vlPools(vec3 P) { vec2 d = P.xz - uVlPoolPos.xz; return uVlPoolCol * exp(-dot(d, d) / (uVlPoolR * uVlPoolR)); }\n';
+      shader.fragmentShader = shader.fragmentShader.replace('//<vl_pars>', pars);
+      if (kind === 'holo') shader.fragmentShader = shader.fragmentShader.replace('//<vl_output>', 'outgoingLight += 0.1 * vlPools(vVlWorld);');
+      else shader.fragmentShader = shader.fragmentShader.replace('//<vl_irradiance>', 'irradiance += vlPools(vVlWorld);');
+    }, 'preview-pool');
+  }
+
+  // Floor: a dark disc that stands in for the road shader: contact shadow, underglow in the rail colour,
+  // headlight and brake-light pools, all driven from the cars' public `light` and `spec` hooks.
+  const floorU = {
+    uCarA: { value: Array.from({ length: MAX_CARS }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uCarB: { value: Array.from({ length: MAX_CARS }, () => new THREE.Vector4(0, 0, 0, 0)) },
+    uCarCol: { value: Array.from({ length: MAX_CARS }, () => new THREE.Color(0, 0, 0)) },
+    uCount: { value: 0 },
+  };
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {}]),
+    fog: true,
+    vertexShader: `varying vec3 vW;
+      #include <fog_pars_vertex>
+      void main() {
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vW = w.xyz;
+        vec4 mvPosition = viewMatrix * w;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: `uniform vec4 uCarA[${MAX_CARS}]; uniform vec4 uCarB[${MAX_CARS}]; uniform vec3 uCarCol[${MAX_CARS}]; uniform int uCount;
+      varying vec3 vW;
+      #include <fog_pars_fragment>
+      void main() {
+        vec2 gl = abs(fract(vW.xz) - 0.5);
+        float grid = smoothstep(0.492, 0.5, max(gl.x, gl.y));
+        vec3 col = vec3(0.012, 0.016, 0.03) + grid * vec3(0.006, 0.01, 0.02);
+        float shade = 1.0;
+        vec3 add = vec3(0.0);
+        for (int i = 0; i < ${MAX_CARS}; i++) {
+          if (i >= uCount) break;
+          vec2 d = vW.xz - uCarA[i].xy;
+          vec2 l = vec2(d.x * uCarA[i].z - d.y * uCarA[i].w, d.x * uCarA[i].w + d.y * uCarA[i].z);  // car frame: x forward, y right
+          vec2 qd = abs(l) - vec2(1.85, 0.78);
+          float sd = length(max(qd, 0.0)) + min(max(qd.x, qd.y), 0.0);
+          shade *= 1.0 - 0.85 * smoothstep(0.35, -0.25, sd);
+          add += uCarCol[i] * uCarB[i].x * 0.16 * exp(-pow(max(sd, 0.0) / 0.55, 2.0)) * smoothstep(-0.5, 0.1, sd);
+          vec2 h = (l - vec2(3.9, 0.0)) / vec2(1.7, 1.1);
+          add += vec3(1.0, 0.94, 0.8) * 0.10 * exp(-dot(h, h)) * uCarB[i].z;
+          vec2 t = (l + vec2(2.9, 0.0)) / vec2(1.1, 1.0);
+          add += vec3(1.0, 0.1, 0.14) * 0.07 * uCarB[i].y * exp(-dot(t, t));
+        }
+        vec3 c = col * shade + add;
+        gl_FragColor = vec4(c, 1.0);
+        #include <fog_fragment>
+      }`,
+  }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.visible = q.get('floor') !== '0';
+  scene.add(floor);
+
+  // ---- cars ----
+  const time = num('t', 0);
+  const pose = {
+    brake: num('brake', 0), boost: num('boost', 0), edge: num('edge', 0), over: num('over', 0),
+    slide: num('slide', 0) * Math.PI / 180, speed: num('speed', 0), travel: num('travel', 0.4),
+  };
+  const oneId = CAR_DEF_IDS.includes(str('car')) ? str('car') : 'nib';
+  const cycleIds = !cycle ? null
+    : cycle === 'livery' ? Object.keys(LIVERIES).filter((k) => !LIVERIES[k].car || LIVERIES[k].car === oneId)
+      : Object.keys({ finish: FINISHES, paint: PAINTS, glow: RAILS }[cycle]);
+  const ids = turn ? Array(6).fill(oneId) : cycle ? cycleIds.map(() => oneId) : sheet ? CAR_DEF_IDS.slice() : [oneId];
+  const TURN_AZ = [38, 90, 146, 180, 0, 270];
+  const cars = [];
+  const VIEWS = {
+    'front': { az: 0, el: 5 }, 'side': { az: 90, el: 5 }, 'rear': { az: 180, el: 7 }, 'top': { az: 90, el: 89.5 },
+    'three-quarter': { az: 38, el: 17 }, 'rear-quarter': { az: 146, el: 19 }, 'chase': { az: 180, el: 30 },
+  };
+  const v = VIEWS[view] || VIEWS['three-quarter'];
+  const az = num('az', v.az) * Math.PI / 180;
+  const el = num('el', v.el) * Math.PI / 180;
+  // Direction from the target to the camera. Azimuth 0 = in front of the car (+X), 90 = on its right (+Z).
+  const camDir = new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+  const aspect = window.innerWidth / window.innerHeight;
+
+  let camera;
+  const centres = [];
+  if (sheet) {
+    // Orthographic contact sheet: every car is seen from exactly the same angle.
+    const n = ids.length;
+    const cols = turn ? (aspect < 1 ? 2 : 3) : aspect < 1 ? (n > 24 ? 4 : n > 10 ? 3 : 2) : (n > 24 ? 8 : n > 6 ? 5 : 3);
+    const rows = Math.ceil(ids.length / cols);
+    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), camDir).normalize(); // screen right
+    const back = new THREE.Vector3(-camDir.x, 0, -camDir.z); // away from the camera along the floor = up the screen
+    const top = Math.abs(Math.sin(el)) > 0.98;
+    if (back.lengthSq() < 1e-6) back.set(-Math.cos(az), 0, -Math.sin(az));
+    back.normalize();
+    const cellW = 5.0;
+    const rowsN = Math.ceil(ids.length / cols);
+    const cellH = Math.min(4.4, Math.max(view === 'top' ? 2.6 : 3.3, cols * cellW / aspect / rowsN * 0.94));
+    const upScale = Math.max(0.12, Math.abs(Math.sin(el))); // floor distance → screen height
+    ids.forEach((id, i) => {
+      const cx = (i % cols) - (cols - 1) / 2;
+      const cy = (rows - 1) / 2 - Math.floor(i / cols);
+      centres.push(new THREE.Vector3().addScaledVector(right, cx * cellW).addScaledVector(back, cy * cellH / upScale));
+    });
+    const halfW = Math.max(cols * cellW / 2, rows * cellH / 2 * aspect) * 1.02;
+    camera = new THREE.OrthographicCamera(-halfW, halfW, halfW / aspect, -halfW / aspect, 0.1, 400);
+    camera.position.copy(camDir).multiplyScalar(120).add(new THREE.Vector3(0, 0.3 * (top ? 0 : 1), 0));
+    camera.up.set(0, 1, 0);
+    if (top) camera.up.copy(back); // plan view: noses to the right, like the atlas
+    camera.lookAt(0, 0.3 * (top ? 0 : 1), 0);
+    scene.fog.density = 0;
+  } else if (view === 'chase' && !q.has('az') && !q.has('el')) {
+    // The game's chase camera (04 §9.1): behind and above, blended between the portrait and landscape rigs.
+    centres.push(new THREE.Vector3(0, 0, 0));
+    const k = Math.min(1, Math.max(0, (aspect - 0.75) / 0.55));
+    const mix = (a, b) => a + (b - a) * k;
+    camera = new THREE.PerspectiveCamera(mix(70, 55), aspect, 0.5, 400);
+    camera.rotation.order = 'YXZ';
+    camera.position.set(-num('dist', mix(11.5, 8.5)), mix(7.0, 3.6), 0);
+    camera.rotation.set(-mix(22, 13) * Math.PI / 180, -Math.PI / 2, 0);
+  } else {
+    // A product shot from 11 m: the field of view is whatever frames a 4 m car in this window.
+    centres.push(new THREE.Vector3(0, 0, 0));
+    const dist = num('dist', 11);
+    const top = Math.abs(Math.sin(el)) > 0.98;
+    const wide = aspect >= 1; // plan view: nose to the right in landscape, nose up in portrait
+    const needX = top ? (wide ? 2.5 : 1.25) : 2.2 * Math.abs(Math.sin(az)) + 1.05 * Math.abs(Math.cos(az)) + 0.35;
+    const needY = top ? (wide ? 1.25 : 2.5) : 1.15 + 1.6 * Math.abs(Math.sin(el));
+    const tanV = Math.max(needY / dist, needX / dist / aspect);
+    camera = new THREE.PerspectiveCamera(num('fov', 2 * Math.atan(tanV) * 180 / Math.PI), aspect, 0.1, 400);
+    const target = new THREE.Vector3(0, 0.55, 0);
+    camera.position.copy(target).addScaledVector(camDir, dist);
+    if (top) camera.up.set(wide ? 0 : 1, 0, wide ? -1 : 0);
+    camera.lookAt(target);
+  }
+  if (q.get('proxy') === '1') camera.layers.enable(REFLECTION_LAYER);
+
+  ids.forEach((id, i) => {
+    const spec = { carId: id, paint: str('paint'), paint2: str('paint2'), finish: str('finish'), livery: str('livery'),
+      glow: str('glow'), number: turn || cycle ? str('number') : sheet ? (q.has('number') ? str('number') : i + 1) : str('number'),
+      isGhost: q.get('ghost') === '1', ghostColor: str('ghostColor'), lod: num('lod', 0) };
+    if (cycle) spec[cycle] = cycleIds[i];
+    const car = factory.build(spec);
+    scene.add(car.root);
+    if (q.get('proxy') === '1') car.getReflectionProxy();
+    cars.push(car);
+  });
+
+  function place(t) {
+    cars.forEach((car, i) => {
+      const c = centres[i];
+      const heading = turn ? (TURN_AZ[i] * Math.PI / 180 - az) : num('heading', 0) * Math.PI / 180;
+      car.setPose({
+        x: c.x + GUIDE_X * Math.cos(heading), y: 0, z: c.z - GUIDE_X * Math.sin(heading), heading,
+        slide: pose.slide, travel: pose.travel + (q.get('live') === '1' ? t * 6 : 0), speed: pose.speed,
+        brake: pose.brake, boost: pose.boost, edge: pose.edge, over: pose.over, time: t,
+      });
+      car.root.updateWorldMatrix(true, true);
+      const p = car.body.getWorldPosition(new THREE.Vector3());
+      floorU.uCarA.value[i].set(p.x, p.z, Math.cos(heading + pose.slide), Math.sin(heading + pose.slide));
+      floorU.uCarB.value[i].set(car.isGhost ? 0 : car.light.strip, car.isGhost ? 0 : car.light.tail, car.isGhost ? 0 : 1, 0);
+      floorU.uCarCol.value[i].copy(car.light.color);
+    });
+    floorU.uCount.value = cars.length;
+  }
+  Object.assign(floor.material.uniforms, floorU);
+
+  if (q.has('tumble')) {
+    // Show the deslot tumble `tumble` seconds after the deslot tick (one car).
+    place(time);
+    const car = cars[0];
+    car.startTumble({ v: 38, vFrac: 0.7, side: 1, groundY: -0.5, r1: 0.31, r2: 0.77 });
+    const s = car.updateTumble(num('tumble', 0.4));
+    const p = car.body.getWorldPosition(new THREE.Vector3());
+    if (camera.isPerspectiveCamera) { camera.position.add(p); camera.lookAt(p.x, p.y + 0.3, p.z); }
+    window.__vl.info.tumble = { bounces: s.bounces, atRest: s.atRest, x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2) };
+  }
+
+  // ---- post: HDR target, bloom on emissive values above 1, ACES ----
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
+  const composer = new EffectComposer(renderer, rt);
+  composer.addPass(new RenderPass(scene, camera));
+  if (q.get('bloom') !== '0') {
+    const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), num('bloomK', 0.32), 0.3, 1.0);
+    // Threshold like the game's prefilter (04 §7.2): on the brightest channel, with a soft knee, so red lights bloom too.
+    bloom.materialHighPassFilter.fragmentShader = `uniform sampler2D tDiffuse; uniform float luminosityThreshold; varying vec2 vUv;
+      void main() {
+        vec3 c = min(max(texture2D(tDiffuse, vUv).rgb, 0.0), vec3(16.0));
+        float b = max(c.r, max(c.g, c.b));
+        float soft = clamp(b - luminosityThreshold + 0.5, 0.0, 1.0);
+        float w = max(soft * soft / 2.0, b - luminosityThreshold) / max(b, 1e-4);
+        gl_FragColor = vec4(c * w, 1.0);
+      }`;
+    bloom.materialHighPassFilter.needsUpdate = true;
+    composer.addPass(bloom);
+  }
+  composer.addPass(new ShaderPass({
+    // The game's final composite, reduced to its tone map (04 §7.4 step 7) and the sRGB encode.
+    uniforms: { tDiffuse: { value: null }, uExposure: { value: num('exposure', 1.0) } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float uExposure; varying vec2 vUv;
+      void main() {
+        vec3 c = max(texture2D(tDiffuse, vUv).rgb, 0.0) * uExposure;
+        c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
+        c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  }));
+
+  // ---- labels ----
+  const labels = [];
+  if (sheet) {
+    ids.forEach((id, i) => {
+      const d = getCarDef(id);
+      const tri = factory.triangles(id);
+      const e = document.createElement('div');
+      e.className = 'label';
+      e.innerHTML = turn ? `${TURN_AZ[i]}°` : cycle ? `<small>${cycleIds[i].replace(/^[a-z]+\./, '').replace(`.${oneId}`, '')}</small>`
+        : `${d.name} · ${d.classId}<small>${tri.lod0} tris</small>`;
+      document.body.appendChild(e);
+      labels.push(e);
+    });
+  }
+  function layoutLabels() {
+    labels.forEach((e, i) => {
+      const p = centres[i].clone();
+      if (Math.abs(camDir.y) > 0.98) p.addScaledVector(camera.up, -1.25); // plan view: under the car on screen
+      else p.addScaledVector(camDir, 2.2);
+      p.setY(-0.2).project(camera);
+      e.style.left = `${(p.x * 0.5 + 0.5) * window.innerWidth}px`;
+      e.style.top = `${(-p.y * 0.5 + 0.5) * window.innerHeight + 2}px`;
+    });
+  }
+
+  function info() {
+    const tri = {};
+    for (const id of CAR_DEF_IDS) tri[id] = factory.triangles(id);
+    Object.assign(window.__vl.info, { triangles: tri, drawCalls: renderer.info.render.calls, sceneTriangles: renderer.info.render.triangles,
+      cars: ids, view, wheelInstances: factory.wheels.count });
+    if (!sheet) {
+      const t = tri[ids[0]];
+      document.getElementById('hud').textContent = `${getCarDef(ids[0]).name}  LOD0 ${t.lod0} tris  LOD1 ${t.lod1}  wheel ${t.wheel} × 4`;
+    }
+  }
+
+  let frames = 0;
+  function frame(now) {
+    const live = q.get('live') === '1';
+    const t = live ? time + now / 1000 : time;
+    if (!q.has('tumble')) place(t);
+    renderer.info.reset();
+    composer.render();
+    layoutLabels();
+    frames++;
+    if (frames === 3) { info(); window.__vl.ready = true; }
+    if (live || frames < 3) requestAnimationFrame(frame);
+  }
+  renderer.info.autoReset = false;
+  requestAnimationFrame(frame);
+  window.__vl.cars = cars;
+  window.__vl.factory = factory;
+  window.__vl.three = THREE;
+}
+
+if (q.get('atlas') === '1') runAtlas();
+else run3d();
+</script>
+</body>
+</html>

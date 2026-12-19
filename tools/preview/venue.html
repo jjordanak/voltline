@@ -1,0 +1,215 @@
+<!doctype html>
+<!-- Standalone harness for the venues (src/render/venues/): the real renderer with every venue registered, on a real
+     compiled track, driven by the kinematic stand-in for the sim (src/render/debug.js createFakeRace).
+
+     venue.html?track=<id|slot>&venue=<id>&cam=chase|far|overhead&s=<station>&cars=<n>&q=low|med|high
+       track    track id (lamp_loop) or slot (T1 … T11, T6R, T3M)     default T1
+       venue    workshop | arcade | rooftop | canyon | icecave | finale | default      default: the track's own venue
+       s, cam, cars, q, t, lane, seed, hud, tilt, free=x,y,z,tx,ty,tz[,fov]   as in track.html
+       near=<name>[&back=<m>]   put the car `back` metres (default 80) before the station nearest to the first
+                  collider of that name (arch, water-tower, waterfall, lamp-base, crane, grandstand, …)
+       look=<name>[&n=<k>][&dist=<m>][&h=<m>][&az=<deg>]   a free camera `dist` metres (default 3 radii) from the k-th
+                  collider of that name, on the side of the nearest piece of track turned by `az`, `h` metres up
+       aerial=1   a free camera placed from the track's box: the whole layout and its venue in one picture
+       sheet=1    one picture with six views (use  --size 1624x844):
+                  portrait chase / far / overhead at three stations, landscape chase / far / overhead, venue numbers
+       stations=a,b,c   the three sheet stations as fractions of the lap (default −0.02, 0.42, 0.71)
+     window.__vl: ready, info (renderer.info), venueStats ({ draws, triangles, instances, shadows, colliders } as
+     tiered), view(cam, s) to re-pose and redraw, frameOnce(). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voltline — venue preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070D; overflow: hidden; }
+  #c { display: block; width: 100vw; height: 100vh; }
+  #sheet { display: none; position: fixed; left: 0; top: 0; }
+  body.sheet #c { position: fixed; left: -5000px; top: 0; }
+  body.sheet #sheet { display: block; }
+  #err { position: fixed; left: 8px; top: 8px; right: 8px; color: #FF4258; font: 12px/1.4 monospace; white-space: pre-wrap; z-index: 9; }
+</style>
+<script type="importmap">{ "imports": { "three": "../../lib/three.module.js", "three/addons/": "../../lib/addons/" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="sheet"></canvas>
+<div id="err"></div>
+<script type="module">
+import { createRenderer } from '../../src/render/renderer.js';
+import { parseFlags, createFakeRace, installDebug } from '../../src/render/debug.js';
+import { getTrack, resolveSlot, LAYOUTS } from '../../src/core/track/index.js';
+import { registerVenues, venueFor } from '../../src/render/venues/index.js';
+
+const params = new URLSearchParams(location.search);
+if (!params.has('track')) params.set('track', 'T1');
+const flags = parseFlags(`?${params}`);
+const errBox = document.getElementById('err');
+const fail = (e) => { errBox.textContent = String(e && e.stack ? e.stack : e); console.error(e); };
+window.addEventListener('error', (e) => fail(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+
+function loadTrack() {
+  if (LAYOUTS[flags.track]) return getTrack(flags.track, { reverse: flags.reverse, mirror: flags.mirror });
+  const slot = resolveSlot(flags.track.toUpperCase());
+  return getTrack(slot.trackId, { reverse: slot.reverse || flags.reverse, mirror: slot.mirror || flags.mirror });
+}
+
+const CAR_IDS = ['nib', 'filament', 'glint', 'arclight', 'nullpoint', 'thimble', 'ratchet', 'skitter'];
+const GLOWS = ['#D9FF3A', '#FF3DAE', '#2DE2FF', '#FFAA1F', '#9B6CFF', '#3DFF9A', '#FF6A3D', '#CBD5E6'];
+
+async function main() {
+  const canvas = document.getElementById('c');
+  const sheetMode = params.has('sheet') && params.get('sheet') !== '0';
+  if (sheetMode) { document.body.classList.add('sheet'); canvas.style.width = '390px'; canvas.style.height = '844px'; }
+  const track = loadTrack();
+  const renderer = registerVenues(createRenderer(canvas, { quality: flags.q, cars: flags.carmodel === 'placeholder' ? 'placeholder' : 'auto' }));
+  const vl = installDebug(renderer, { flags, track });
+  let rctx = null;
+  renderer.addSystem({ load(ctx) { rctx = ctx; } });
+  const fake = createFakeRace(track, { cars: flags.cars });
+  vl.race = fake;
+  const cars = fake.ids.map((id, i) => ({ id, carId: CAR_IDS[i % CAR_IDS.length], glow: GLOWS[i % GLOWS.length], number: i + 1, vTop: fake.vTop }));
+  const venueId = flags.venue || venueFor(track, flags.seed);
+  await renderer.loadRace({ track, venueId, cars, seed: flags.seed, views: [{ carId: fake.ids[0], camera: flags.cam, tilt: flags.tilt }] });
+  renderer.setHud(flags.hud);
+  fake.time = flags.t;
+  if (fake.ids.length && flags.t >= 0) fake.force.mode = 'RACING';
+
+  // Optional free camera (beauty shots, aerials): replaces the rig's pose after the renderer placed it.
+  let freeCam = null;
+  if (flags.free && flags.free.length >= 6 && flags.free.every(Number.isFinite)) {
+    const [x, y, z, tx, ty, tz, fov] = flags.free;
+    freeCam = { x, y, z, tx, ty, tz, fov: fov || 50 };
+  } else if (params.has('look')) {
+    const list = (rctx.venue.colliders || []).filter((k) => k.name === params.get('look'));
+    const c = list[Math.min(list.length - 1, Number(params.get('n')) || 0)];
+    if (c) {
+      let best = Infinity;
+      let bi = 0;
+      for (let i = 0; i < track.N; i++) {
+        const d = Math.hypot(track.x[i] - c.x, -track.y[i] - c.z);
+        if (d < best) { best = d; bi = i; }
+      }
+      const a = Math.atan2(-track.y[bi] - c.z, track.x[bi] - c.x) + (Number(params.get('az')) || 0) * Math.PI / 180;
+      const dist = Number(params.get('dist')) || Math.max(6, c.r * 3);
+      const h = Number(params.get('h')) || Math.max(1.6, dist * 0.35);
+      const top = Math.min(c.y1, c.y0 + 3 * c.r);
+      freeCam = { x: c.x + Math.cos(a) * dist, y: c.y0 + h, z: c.z + Math.sin(a) * dist, tx: c.x, ty: (c.y0 + top) / 2, tz: c.z, fov: 50 };
+      vl.look = { name: c.name, count: list.length, x: Math.round(c.x), z: Math.round(c.z), r: c.r, trackDistance: Math.round(best) };
+    }
+  } else if (params.has('aerial')) {
+    const b = rctx.geom.bounds;
+    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+    const k = Number(params.get('aerial')) || 1;
+    const az = (Number(params.get('az')) || 35) * Math.PI / 180;
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+    freeCam = { x: cx + Math.sin(az) * span * 0.9 * k, y: rctx.geom.dims.groundY + span * 0.42 * k, z: cz + Math.cos(az) * span * 0.9 * k, tx: cx, ty: 0, tz: cz, fov: 50 };
+  }
+  renderer.addSystem({
+    frame(fctx) {
+      if (!freeCam) return;
+      const cam = fctx.views[0].camera;
+      cam.position.set(freeCam.x, freeCam.y, freeCam.z);
+      cam.lookAt(freeCam.tx, freeCam.ty, freeCam.tz);
+      cam.fov = freeCam.fov;
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld(true);
+      fctx.views[0].tiltGain = 0;
+    },
+  });
+
+  if (params.has('near')) {
+    const c = (rctx.venue.colliders || []).find((k) => k.name === params.get('near'));
+    if (c) {
+      let best = Infinity;
+      let bi = 0;
+      for (let i = 0; i < track.N; i++) {
+        const d = Math.hypot(track.x[i] - c.x, -track.y[i] - c.z);
+        if (d < best) { best = d; bi = i; }
+      }
+      const back = params.has('back') ? Number(params.get('back')) : 80;
+      flags.s = (((bi * track.ds - back) % track.L) + track.L) % track.L;
+      vl.near = { name: c.name, station: Math.round(bi * track.ds), distance: Math.round(best), s: Math.round(flags.s) };
+    }
+  }
+
+  let cur = fake.snapshot();
+  const draw = () => renderer.frame({ prev: cur, cur, alpha: 1, realDt: 1 / 60, events: [] });
+  const pose = (cam, s) => {
+    fake.place(s, flags.lane);
+    cur = fake.snapshot();
+    renderer.setCamera(cam);
+    for (const rig of rctx.rigs) rig.snap();
+  };
+  const stats = () => ({ ...(rctx.venue.stats ? rctx.venue.stats() : {}), venue: renderer.info.venue, calls: renderer.info.calls, sceneCalls: renderer.info.sceneCalls,
+    reflCalls: renderer.info.reflCalls, frameTriangles: renderer.info.triangles, trackTriangles: renderer.info.trackTriangles, programs: renderer.info.programs, tier: renderer.info.tier });
+
+  if (sheetMode) {
+    const sheet = document.getElementById('sheet');
+    sheet.width = 1624;
+    sheet.height = 844;
+    const g = sheet.getContext('2d');
+    g.fillStyle = '#05070D';
+    g.fillRect(0, 0, sheet.width, sheet.height);
+    const fr = (params.get('stations') || '-0.02,0.42,0.71').split(',').map(Number);
+    const st = fr.map((f) => f * track.L);
+    const tiles = [
+      { cam: 'chase', s: st[0], w: 390, h: 844, x: 0, y: 0, dw: 390, dh: 844 },
+      { cam: 'far', s: st[1], w: 390, h: 844, x: 390, y: 0, dw: 390, dh: 844 },
+      { cam: 'overhead', s: st[2], w: 390, h: 844, x: 780, y: 0, dw: 390, dh: 844 },
+      { cam: 'chase', s: st[2], w: 844, h: 390, x: 1170, y: 0, dw: 454, dh: 210 },
+      { cam: 'far', s: st[0], w: 844, h: 390, x: 1170, y: 211, dw: 454, dh: 210 },
+      { cam: 'overhead', s: st[1], w: 844, h: 390, x: 1170, y: 422, dw: 454, dh: 210 },
+    ];
+    const per = [];
+    for (const t of tiles) {
+      canvas.style.width = `${t.w}px`;
+      canvas.style.height = `${t.h}px`;
+      renderer.resize();
+      pose(t.cam, t.s);
+      draw();
+      draw();
+      g.drawImage(canvas, t.x, t.y, t.dw, t.dh);
+      g.fillStyle = 'rgba(5,7,13,0.6)';
+      g.fillRect(t.x, t.y, 150, 16);
+      g.fillStyle = '#F3F6FF';
+      g.font = '11px monospace';
+      g.fillText(`${t.w < t.h ? 'P' : 'L'} ${t.cam} s=${Math.round(((t.s % track.L) + track.L) % track.L)}`, t.x + 4, t.y + 12);
+      per.push({ cam: t.cam, portrait: t.w < t.h, calls: renderer.info.calls, tris: renderer.info.triangles });
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const s = stats();
+    vl.venueStats = s;
+    vl.tiles = per;
+    g.fillStyle = '#F3F6FF';
+    g.font = '13px monospace';
+    const lines = [
+      `${track.slot || ''} ${track.id}  venue ${s.venue}  q=${s.tier}`,
+      `venue: ${s.draws} draws, ${s.triangles} tris`,
+      `  ${s.instances} instances, ${s.shadows} shadows`,
+      `frame: ${per.map((p) => p.calls).join('/')} calls`,
+      `       ${per.map((p) => Math.round(p.tris / 1000)).join('/')} k tris`,
+      `track ${Math.round(s.trackTriangles / 100) / 10} k tris, ${s.programs} programs`,
+    ];
+    lines.forEach((ln, i) => g.fillText(ln, 1178, 660 + i * 20));
+  } else {
+    pose(flags.cam, flags.s);
+    for (let i = 0; i < flags.frames; i++) {
+      draw();
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    vl.venueStats = stats();
+  }
+  vl.info = renderer.info;
+  vl.frameOnce = draw;
+  vl.view = (cam, s) => { pose(cam, s === undefined ? flags.s : s); draw(); draw(); return stats(); };
+  vl.stats = stats;
+  vl.ready = true;
+}
+
+main().catch(fail);
+</script>
+</body>
+</html>

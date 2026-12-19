@@ -1,0 +1,684 @@
+<!doctype html>
+<!-- Standalone harness for the DOM UI (src/ui/ui.js): the real createUI and the real src/meta over an in-memory save,
+     with a fake app object that can open any screen with any save state and return canned RaceResults.
+     Nothing is written to localStorage.
+
+     ui.html?state=<s>&screen=<name>&...
+       state    fresh | tutdone | first | gate | mid | late | champ                default first
+       screen   title | home | career | event | results | tutresults | pause | settings | settingssheet | tutorial |
+                toasts | confirm | coach | veil | <any registered>
+       event    event id for screen=event / results / pause (default: the next career event)
+       outcome  results outcome: win | p2 | p3 | last; duels: win | loss; TA / EDGE / RUSH: gold | silver | bronze | none
+       league   league for screen=career
+       prompt   tutorial prompt id for screen=tutorial (default hold)
+       finish=1 results: skip the sequence to its end at once
+       bg       fake (default; a painted night raceway) | bright (worst case for contrast) |
+                real (tools/preview/track.html in an iframe) | none
+       reduce=1 reduce motion   hc=1 high-contrast cues   keys=1 keyboard prompts   blur=1 quality tier high
+     In the page (see the object at the end of the script): __vl.ui, .app, .meta, .log, .ready, .go(screen, params),
+       .open(screen, params), .result(eventId, outcome), .state(name), .overflow(), .smallTargets(), .hscroll(),
+       .audit(), .selfcheck().
+       audit()      visits every screen in every state at the current viewport and lists truncated text, touch
+                    targets under 44 px, horizontal overflow and clipped boxes;
+       selfcheck()  plays the first-session flow through the real router with the fake app and returns
+                    { pass, fail, failed[] }.
+     The fake race overlay (after START) has buttons that finish the race with a chosen outcome.
+
+     Engineer B's screens (garage and the modes; docs/status/ui-garage.md; the code is in ui-modes.js):
+       screen   garage | missions | daily | ranked | ghosts | timeAttack | versus | achievements | profile |
+                tacard | ghostcard | titlepicker | importsave | sharemanual | versusready | versusresult |
+                modresults | rankednotice | dailylink
+       tab, carId, track, slot, paint   garage params (tab = upgrades | tuning | paint | mastery | dealer;
+                                    paint = paint | paint2 | finish | livery | rail | spark)
+       tab=standings|season         ranked;   slotKey, classId   tacard;   link=friendT2|replyT1|friendT6|pbT1   ghostcard
+       kind=ta|daily|ranked|ghost & outcome=...                  modresults (a canned run through the real commit)
+       done=1                       versusresult: the series is over;   resume=1   versusready: "Hold to resume"
+       day=YYYY-MM-DD               another day's Daily (2026-12-13 is a TA day, 2026-12-16 an Edge Run)
+       showroom=fake                a stand-in renderer with showroom() / showroomFrame() (default: none, flat stage)
+       slowref=1                    the Daily's REF survey takes 4 s (to look at the "surveying" state)
+       mid / late / champ saves also carry missions, streak, Daily records, ladder history, medals and ghosts.
+     __vl.modecheck() plays the garage and mode flows (82 checks; 85 with showroom=fake); __vl.maudit([states])
+     visits B's screens in six save states, top and bottom of each page, and lists layout problems;
+     __vl.show(state, screen, params, { end, wait }) switches the save and opens a screen in one call;
+     __vl.shotlist() returns the screens for a screenshot run. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voltline — UI harness</title>
+<link rel="stylesheet" href="../../styles/theme.css">
+<link rel="stylesheet" href="../../styles/components.css">
+<link rel="stylesheet" href="../../styles/hud.css"><!-- the HUD's sheet rides along so a class collision would show here -->
+<style>
+  html, body { height: 100%; overflow: hidden; }
+  #bg, #bgframe { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; display: block; z-index: 0; }
+  #fakehud { position: fixed; inset: 0; z-index: 10; display: none; font: 13px/1.3 system-ui, sans-serif; color: #F3F6FF; }
+  #fakehud.on { display: block; }
+  #fakehud .bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; background: rgba(5,7,13,.7); }
+  #fakehud button { min-height: 44px; padding: 0 12px; background: #121829; color: #F3F6FF; border: 1px solid #2B3760; font: inherit; }
+  #fakehud .top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; justify-content: space-between; align-items: center; }
+  #fakehud .lbl { background: rgba(5,7,13,.6); padding: 6px 10px; border: 1px solid #2B3760; }
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<div id="fakehud"><div class="top"><span class="lbl" id="hudlbl">Fake race</span><button id="hudpause" aria-label="Pause">II</button></div><div class="bar" id="hudbar"></div></div>
+<script type="module">
+import * as M from '../../src/meta/index.js';
+import { createUI } from '../../src/ui/ui.js';
+import { leaguePool, getDriver } from '../../src/core/ai/roster.js';
+import * as __ghost from '../../src/core/ghost/index.js';   // engineer B: canned ghost runs
+import { createModeHarness } from './ui-modes.js';
+
+const q = new URLSearchParams(location.search);
+const TODAY = /^\d{4}-\d{2}-\d{2}$/.test(q.get('day') || '') ? q.get('day') : '2026-12-11';   // day=YYYY-MM-DD: another day's Daily (engineer B)
+const NOW = `${TODAY}T18:00:00.000Z`;
+let seq = 0;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Backdrop: a painted night raceway (default), a bright worst case, the real renderer in an iframe, or nothing.
+const bgMode = q.get('bg') || 'fake';
+let backdropName = 'showroom';
+function paintBackdrop(name) {
+  backdropName = name || 'showroom';
+  const cv = document.getElementById('bg');
+  if (bgMode !== 'fake' && bgMode !== 'bright') { cv.style.display = 'none'; return; }
+  const W = cv.width = innerWidth; const H = cv.height = innerHeight;
+  const g = cv.getContext('2d');
+  if (bgMode === 'bright') {
+    // worst case for panel contrast: a lamp-lit table, bright bands and saturated lights
+    const lg = g.createLinearGradient(0, 0, W, H);
+    lg.addColorStop(0, '#ffe9b0'); lg.addColorStop(0.35, '#ff8a2a'); lg.addColorStop(0.7, '#2de2ff'); lg.addColorStop(1, '#f3f6ff');
+    g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 14; i++) { g.fillStyle = i % 2 ? 'rgba(255,255,255,0.75)' : 'rgba(217,255,58,0.7)'; g.fillRect(0, i * H / 14, W, H / 40); }
+    return;
+  }
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#0b1230'); sky.addColorStop(0.45, '#070b18'); sky.addColorStop(1, '#03050a');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  let s = 1234567;
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+  for (let i = 0; i < 40; i++) {            // bokeh lights
+    const x = rnd() * W, y = rnd() * H * 0.5, r = 6 + rnd() * 30;
+    const c = ['255,170,31', '45,226,255', '255,61,174', '217,255,58'][i % 4];
+    const rg = g.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, `rgba(${c},${0.10 + rnd() * 0.25})`); rg.addColorStop(1, `rgba(${c},0)`);
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  }
+  const cx = W * 0.5, cy = H * (name === 'attract' ? 0.62 : 0.58);   // glossy track with glowing rails
+  g.save();
+  g.fillStyle = '#0d1120';
+  g.beginPath(); g.ellipse(cx, cy, W * 0.95, H * 0.22, -0.18, 0, Math.PI * 2); g.ellipse(cx, cy, W * 0.55, H * 0.1, -0.18, 0, Math.PI * 2, true); g.fill('evenodd');
+  for (const [col, i] of [['#2DE2FF', 0], ['#FF3DAE', 1], ['#D9FF3A', 2]]) {
+    g.strokeStyle = col; g.lineWidth = 2; g.shadowColor = col; g.shadowBlur = 14;
+    g.beginPath(); g.ellipse(cx, cy, W * (0.62 + i * 0.1), H * (0.125 + i * 0.03), -0.18, 0, Math.PI * 2); g.stroke();
+  }
+  g.restore();
+  const carX = W * 0.62, carY = cy + H * 0.12;                        // a car-ish glow and sparks
+  const cg = g.createRadialGradient(carX, carY, 0, carX, carY, 70);
+  cg.addColorStop(0, 'rgba(217,255,58,0.85)'); cg.addColorStop(0.2, 'rgba(217,255,58,0.25)'); cg.addColorStop(1, 'rgba(217,255,58,0)');
+  g.fillStyle = cg; g.fillRect(carX - 80, carY - 80, 160, 160);
+  for (let i = 0; i < 24; i++) { g.fillStyle = `rgba(255,200,61,${0.4 + rnd() * 0.6})`; g.fillRect(carX - 30 - rnd() * 60, carY + rnd() * 20 - 10, 2, 2); }
+  g.strokeStyle = 'rgba(43,55,96,0.35)'; g.lineWidth = 1;
+  for (let i = 0; i < 18; i++) { const y = H * 0.7 + i * i * 2.2; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+}
+if (bgMode === 'real') {
+  const f = document.createElement('iframe');
+  f.id = 'bgframe';
+  f.src = `track.html?track=${q.get('track') || 'T2'}&cam=far&q=low&cars=6&t=20&s=120`;
+  document.body.insertBefore(f, document.body.firstChild);
+}
+paintBackdrop('attract');
+addEventListener('resize', () => paintBackdrop(backdropName));
+
+// ---------------------------------------------------------------------------------------------------------------
+// Canned RaceResults
+function cannedResult(save, cfg, outcome = 'win') {
+  const owned = M.ownedCarsOfClass(save, cfg.classId);
+  const carId = owned.includes(save.garage.current) ? save.garage.current : owned[0];
+  const ref = cfg.ref;
+  const field = cfg.fieldSize;
+  const posMap = { win: 1, p2: 2, p3: 3, last: field, loss: 2 };
+  let position = cfg.mode === 'DUEL' ? (outcome === 'win' ? 1 : 2) : (posMap[outcome] || 1);
+  if (['TA', 'EDGE', 'RUSH'].includes(cfg.mode)) position = 1;
+  position = Math.min(position, field);
+  const laps = cfg.laps || 3;
+  const k = position === 1 ? 0.985 : 1 + 0.012 * position;
+  const lapTimes = [];
+  for (let i = 0; i < laps; i++) lapTimes.push(+(ref.parLap * k * (i === 0 ? 1.08 : 1 + ((i * 7) % 5) * 0.004)).toFixed(3));
+  let totalTime = +(lapTimes.reduce((a, b) => a + b, 0)).toFixed(3);
+  let bestLap = Math.min(...lapTimes);
+  let edgeScore = 0; let overtakes = position === 1 ? 6 : 3;
+  if (cfg.mode === 'TA') {
+    const m = cfg.medals;
+    const want = { gold: (m.gold + m.volt) / 2, silver: (m.silver + m.gold) / 2, bronze: (m.bronze + m.silver) / 2, none: m.bronze * 1.03, win: (m.silver + m.gold) / 2 }[outcome] || (m.bronze + m.silver) / 2;
+    lapTimes.length = 0;
+    for (let i = 0; i < laps; i++) lapTimes.push(+(want * (i === 1 ? 1 : 1.006 + i * 0.003)).toFixed(3));
+    bestLap = Math.min(...lapTimes); totalTime = +(lapTimes.reduce((a, b) => a + b, 0)).toFixed(3);
+  }
+  if (cfg.mode === 'EDGE' || cfg.mode === 'RUSH') {
+    const t = cfg.thresholds;
+    const v = { gold: t.gold * 1.02, silver: (t.silver + t.gold) / 2, bronze: (t.bronze + t.silver) / 2, none: t.bronze * 0.8, win: (t.silver + t.gold) / 2 }[outcome] || t.bronze * 1.05;
+    totalTime = cfg.durationS;
+    if (cfg.mode === 'EDGE') edgeScore = Math.round(v); else overtakes = Math.round(v);
+  }
+  const clean = outcome === 'win' || outcome === 'gold';
+  return {
+    resultId: `r_harness_${Date.now().toString(36)}_${++seq}`, context: `career:${cfg.id}`, mode: cfg.mode,
+    trackSlot: cfg.trackSlot, classId: cfg.classId, carId, finished: true,
+    fieldSize: field, gridPos: cfg.gridPos, position,
+    positionAtLapEnd: Array.from({ length: laps }, (_, i) => Math.max(position, field - i)),
+    totalTime, lapTimes, bestLap, marginToNext: position === 1 ? 1.34 : -(position * 0.9),
+    fastestLapOfRace: position === 1, deslots: clean ? 0 : 1, nearSaves: 1, maxDeslotSpeedFrac: clean ? 0 : 0.8,
+    edgeTime: +(totalTime * 0.21).toFixed(2), longestEdgeChain: 3.1, edgeScore, overtakes, boostOvertakes: 1, draftOvertakes: 1,
+    timesPassed: 2, boostsFired: 4, draftTime: 9.5, laneChanges: 5, laneTime: [totalTime * 0.3, totalTime * 0.5, totalTime * 0.2],
+    hitsGiven: 0, hitsTaken: 1, cleanLaps: clean ? laps : laps - 1, ledLaps: position === 1 ? 2 : 0, medal: 0, lapsUnder: { bronze: 0, silver: 0, gold: 0 },
+    distanceM: 4710,
+  };
+}
+
+function cannedField(cfg, r, save) {
+  if (cfg.fieldSize < 2) return [];
+  const pool = leaguePool(cfg.league).filter((d) => !d.rival);
+  const rival = getDriver(M.RIVALS[cfg.league - 1].id);
+  const rows = [];
+  let ai = 0;
+  for (let p = 1; p <= cfg.fieldSize; p++) {
+    if (p === r.position) {
+      rows.push({ id: 'p1', isPlayer: true, name: save.profile.name, carName: M.carDef(r.carId).name, position: p, totalTime: r.totalTime, bestLap: r.bestLap, didFinish: true });
+      continue;
+    }
+    const useRival = cfg.mode === 'DUEL' || (ai === 1 && rival);
+    const d = useRival ? rival : pool[ai % pool.length];
+    ai++;
+    const car = M.carDef((d.cars && d.cars[cfg.classId]) || 'nib');
+    const winnerT = r.position === 1 ? r.totalTime : r.totalTime - 0.9 * r.position;
+    const t = p === 1 ? winnerT : winnerT + 0.9 * (p - 1) + (p > r.position ? 0.4 : 0);
+    const eliminated = cfg.mode === 'ELIM' && p > 1;
+    rows.push({ id: d.id, name: d.name, carName: car ? car.name : '', isRival: !!useRival, position: p, totalTime: +t.toFixed(3),
+      bestLap: +(r.bestLap * (1.004 + 0.003 * p)).toFixed(3), didFinish: true, eliminated, outLap: eliminated ? cfg.fieldSize - p + 1 : undefined, hue: d.hue });
+  }
+  return rows;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Save states
+function commitCanned(save, eventId, outcome) {
+  const cfg = M.eventConfig(eventId);
+  const r = cannedResult(save, cfg, outcome);
+  const out = M.commitResult(save, r, { today: TODAY });
+  return { out, r, cfg };
+}
+
+function buildState(name) {
+  ghostMem = M.memoryStorage(seedGhosts(name));
+  return enrich(buildStateA(name), name);
+}
+
+function buildStateA(name) {
+  let s = M.defaultSave({ today: TODAY, now: NOW, seed: 42 });
+  s.profile.name = 'Josie';
+  if (name === 'fresh') return s;
+  s = M.completeTutorial(s).save;
+  s = M.rollDay(s, TODAY).save;
+  if (name === 'tutdone') return M.clearToasts(s);
+  s = commitCanned(s, 'L1E1', 'win').out.save;
+  if (name === 'first') return M.clearToasts(s);
+  if (name === 'gate') {
+    // League 1 with the rival duel open: 6 events passed and at least 12 stars
+    for (const [id, o] of [['L1E2', 'win'], ['L1E3', 'silver'], ['L1E4', 'win'], ['L1E5', 'silver'], ['L1E6', 'win'], ['L1E7', 'silver']]) {
+      const c = commitCanned(s, id, o); if (c.out.ok) s = c.out.save;
+    }
+    return M.clearToasts(s);
+  }
+  if (name === 'mid') {
+    s = M.debugGrant(s, { stars: 41 }, TODAY);
+    s = commitCanned(s, 'L1E3', 'silver').out.save;
+    s = commitCanned(s, 'L2E2', 'p3').out.save;
+    for (const k of ['motor', 'tires', 'magnet', 'motor']) { const r = M.buyUpgrade(s, 'nib', k); if (r.ok) s = r.save; }
+    s.wallet.coins = 1270;
+    s.career.events.L2E5 = { ...M.newEventRecord(), plays: 3, bestPos: 4, failStreak: 3 };
+    return M.clearToasts(s);
+  }
+  if (name === 'late') {
+    s = M.debugGrant(s, { stars: 141, coins: 48250 }, TODAY);
+    for (const car of Object.keys(s.garage.cars)) for (const k of ['motor', 'tires', 'magnet', 'brakes', 'cap', 'chassis']) {
+      for (let i = 0; i < 4; i++) { const r = M.buyUpgrade(s, car, k); if (r.ok) s = r.save; }
+    }
+    s.wallet.coins = 31480;
+    s.profile.name = 'Josiah the Long-Named';
+    return M.clearToasts(s);
+  }
+  if (name === 'champ') {
+    s = M.debugGrant(s, { stars: 162, unlockAll: true, coins: 250000 }, TODAY);
+    s.wallet.coins = 999999;
+    return M.clearToasts(s);
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fake app
+let save = null;   // built below, once engineer B's ghost payloads exist (buildState seeds them)
+let settingsStore = null;
+const log = [];
+const hud = document.getElementById('fakehud');
+let racing = null;
+
+const app = {
+  getSave: () => save,
+  setSave: (next) => { save = { ...next, rev: (next.rev || 0) + 1 }; return save; },
+  today: () => TODAY,
+  getSettings: () => settingsStore,
+  setSettings: (s) => { settingsStore = s; log.push(['setSettings', s]); },
+  qualityTier: () => (q.get('blur') === '1' ? 'high' : 'med'),
+  inputMode: () => (q.get('keys') === '1' ? 'keys' : 'touch'),
+  setBackdrop: (name) => { paintBackdrop(name || 'showroom'); log.push(['backdrop', name]); },
+  startEvent: (spec) => new Promise((res) => {
+    log.push(['startEvent', spec]);
+    setTimeout(() => { startFakeRace(spec); res(true); }, 250);
+  }),
+  pauseRace: () => log.push(['pauseRace']),
+  resumeRace: () => log.push(['resumeRace']),
+  restartRace: () => { log.push(['restartRace']); if (racing) startFakeRace(racing); },
+  quitRace: () => { log.push(['quitRace']); endFakeRace(); },
+  audio: { ui: (name) => log.push(['sound', name]), stinger: (name) => log.push(['stinger', name]) },
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Engineer B: seams of the garage and the mode screens. Ghost payloads are real laps (REF bot, made in Node).
+const GH = { pbT1: { id: '1a641cdd', payload: 'AQABAW9J0PwASgAARL1FAFcBzSYACgVKb3NpZbQBgQENDAoLCQgJBggGBQYFAAB-AH8A_fdqdAACAQIAAQIAAQACAAABAAEAAHx-AgEB-u7h32ByA4V-g3kEgAGBf36DfoJ_fwIIBwcHBwYGBQYFBQQEBQMICgkJCAYIBgUGBAUEA39-_vXp3t_d4OFfdIR6Bf4Agn2Fe4J_CQsIDQoICggIBwcIBQcFBgUFBAUDBPvv4d_f4OFrdYR8hHsH_noKDg0NDQsMCgoKCQgJBwcIBgYFAgAQSVQQ9KKJCXo' }, friendT2: { id: '84d39a8f', payload: 'AQABAovTJK4A27YBRCRTAFgByvoACgRNYXJh1gHIAQgHAwEBAAEBAAH78uHe3d3e3mZ6fg2E83yBeAYFBg39cgMODQwNCwsKCgqE9-lhdQiCfAYBCwsKCgkKB4Lx5GZ9_32FewYLCwoLCQgJCIX16t3f32F2fIb4AYR3CP0E_QT8eol8hXsGAxAPDg4ODAwK_O_hbnoD_QL9Av0DhAQNDhMXFBQREA8ODQwLCgkIBQIAAQEBAQEAAQACfwEBAAEAAX8CfwEA_PDj3dze3WF3_QGCfYF8h3qDewb9A4F9gH6FfIJ6BwIJERUTFBEQDw4MDQoJBAQBTX0Q4wMCzUUQOKMCAvY' }, replyT1: { id: 'b7a3c040', payload: 'AQQBAW9J0PwASgAARHVEAFgByvoBCt0cZBoETWFyYbEBigEODAwKCQkJBwcGBgYEAwB-f39_9-twfwEBAQEBAQABAAEAAQAAAQD-e34DAgD56uDdZHz-ewZ-AQD_AX-BfwACfQEBAAMJCAgHBggFBwUFCAwLCwkICQcGBwUGBQQCAH5-f_305d3c3t3eZn57gnoH_AOAfoB9BgIMDAoMCQoJCQcICAYHBQcFBQQGAwT47d7e3uHbcXkF-3uIegYDDwoSDQwMCwoLCQkJCAcHBwcDAgAQJ1AQJ_Sc7QA' }, friendT6: { id: 'a741df13', payload: 'AQABBnndvzME27YBROpiAFYBrBAADRBPa29ua3dvLUJhcHRpc3Rl_wEgAgoHCQYEf39_AH9_AH9_--3eXXcCBgUCfQB_fgR7AX9-A3wC_X4CCg0NCwsKCQkHBggFBQUFA_7x4tfY2NlpAgoFAX8CfoJ9g32Eff4AfQoTExMRDw4NDAoLCAkHCAYCf39_f39-AX5_AAB_fwB_AX4BfwAAAH8AAAAAfwF_AAAAAH8A--3e2NjY2trZ29dieHyI-X__BP16jPgDhXcJBRMTFhMTEhEPDw4ODAwLCgoKCAkHg_bkawMFAH8BfgN-AAF-AgB-An8AAQcKExIRDg8NDAoLCAkHB4Px49jX2dlqAn2Cfn8E-wCHeAR_AAL_ewkOEhUVEhARDgwNCwYKAwKdAwPIIRAzAQLdJxCIAgGdBABzdhCIAgGdJRDdCxJg-A' } };
+const DAILY_REF = { parLap: 24.62, parTime: 128.4, edgeScore: 14200, rushCount: 34 };
+function seedGhosts(name) {
+  const o = {};
+  if (['mid', 'late', 'champ'].includes(name)) {
+    o['voltline.ghost.T1.C'] = GH.pbT1.payload;
+    o['voltline.ghost.rx.' + GH.friendT2.id] = GH.friendT2.payload;
+    o['voltline.ghost.rx.' + GH.replyT1.id] = GH.replyT1.payload;
+    if (name !== 'mid') o['voltline.ghost.rx.' + GH.friendT6.id] = GH.friendT6.payload;
+    o['voltline.ghost.rx.order'] = JSON.stringify([GH.replyT1.id, GH.friendT2.id, GH.friendT6.id]);
+  }
+  return o;
+}
+let ghostMem = M.memoryStorage(seedGhosts(q.get('state') || 'first'));
+app.storage = { getItem: (k) => ghostMem.getItem(k), setItem: (k, v) => ghostMem.setItem(k, v), removeItem: (k) => ghostMem.removeItem(k), keys: () => ghostMem.keys() };
+app.siteUrl = () => 'https://voltline.example/';
+app.dailyRef = () => new Promise((res) => setTimeout(() => res(DAILY_REF), q.get('slowref') === '1' ? 4000 : 120));
+const saveStore = M.createStore(M.memoryStorage(), { today: () => TODAY, now: () => NOW });
+app.importPreview = (text) => saveStore.importPreview(text);
+app.importSave = (text) => { saveStore.write(save); const out = saveStore.importApply(text); if (out.ok) save = out.save; log.push(['importSave', out.ok]); return out; };
+app.resetProgress = () => { saveStore.write(save); const out = saveStore.reset(); if (out.ok) save = out.save; log.push(['resetProgress', out.ok]); return out; };
+if (q.get('showroom') === 'fake') {
+  // a stand-in for the effects engineer's showroom: same two calls (SPEC §5), drawn in 2D on the backdrop canvas
+  const sr = { look: null, az: 35, el: 16, idle: 0, calls: 0, frames: 0 };
+  app.renderer = {
+    info: { fps: 60, tier: 'med' },
+    showroom(look) { sr.look = look; sr.calls++; log.push(['showroom', look]); },
+    showroomFrame(dt, drag) {
+      sr.frames++;
+      if (drag && (drag.dx || drag.dy)) { sr.az -= drag.dx * 0.4; sr.el = Math.max(6, Math.min(35, sr.el + drag.dy * 0.15)); sr.idle = 0; }
+      else if ((sr.idle += dt) > 3) sr.az += 12 * dt;
+      const cv = document.getElementById('bg'); const g = cv.getContext('2d'); const W = cv.width, H = cv.height;
+      const portrait = H >= W; const cx = portrait ? W / 2 : W * 0.25; const cy = portrait ? H * 0.3 : H * 0.55;
+      g.fillStyle = '#070b18'; g.fillRect(0, 0, W, H);
+      g.strokeStyle = '#2DE2FF'; g.lineWidth = 2; g.beginPath(); g.ellipse(cx, cy + 40, 150, 34, 0, 0, 7); g.stroke();
+      const a = sr.az * Math.PI / 180; const len = 120 * Math.abs(Math.cos(a)) + 46 * Math.abs(Math.sin(a));
+      g.fillStyle = '#F4E61E'; g.fillRect(cx - len / 2, cy - 30 - sr.el, len, 52);
+      g.fillStyle = '#F3F6FF'; g.font = '12px system-ui'; g.fillText(`fake showroom: ${sr.look ? sr.look.carId : '-'} ${sr.look ? sr.look.paint : ''} focus ${sr.look ? sr.look.focus : '-'} az ${Math.round(sr.az)} el ${Math.round(sr.el)}`, 10, H - 12);
+    },
+    _state: sr,
+  };
+  let lastT = performance.now();
+  const loop = (t) => { const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t; if (backdropName === 'showroom' && ui.mode === 'menu') app.renderer.showroomFrame(dt, ui.modes.showroomDrag()); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+
+const dayBefore = (n) => { const d = new Date(Date.parse(`${TODAY}T00:00:00Z`) - n * 86400000); return d.toISOString().slice(0, 10); };
+
+/** mid / late / champ saves: what the garage and the mode screens need to show something (engineer B). */
+function enrich(s, name) {
+  if (!['mid', 'late', 'champ'].includes(name)) return s;
+  const late = name !== 'mid';
+  s = M.clone(s);
+  const em = M.ensureMissions(s, TODAY);
+  if (em.ok) s = M.clone(em.save);
+  const sl = s.missions.slots;
+  if (sl.length === 3) {
+    sl[0].progress = sl[0].target; sl[0].done = true;
+    sl[1].progress = Math.round(sl[1].target * 0.6);
+    if (late) { sl[1].progress = sl[1].target; sl[1].done = true; sl[2].progress = Math.round(sl[2].target * 0.35); s.missions.rerolled = true; }
+  }
+  s.streak = late ? { current: 23, best: 31, lastDay: TODAY, shields: 2, cycles: 4 } : { current: 4, best: 6, lastDay: dayBefore(1), shields: 1, cycles: 0 };
+  if (late) for (const id of ['spark.ember_orange', 'paint.sunrise_coral', 'rail.lime', 'livery.lightning_fork', 'paint.teal', 'rail.gold', 'finish.matte']) M.grantCosmetic(s, id);
+  else for (const id of ['paint.teal', 'rail.orange']) M.grantCosmetic(s, id);
+  // Daily: today's record (mid: bronze after 2 tries; late: gold) and earlier days
+  const spec = M.dailySpec(TODAY);
+  const lower = ['TA', 'RACE', 'ELIM'].includes(spec.mode);
+  s.daily.records[TODAY] = { ...M.newDailyRecord(spec.mode), best: spec.mode === 'TA' ? 25.4 : (lower ? (late ? 1 : 4) : (late ? 13800 : 7400)), bestTime: lower ? 131.2 : 0,
+    tier: late ? 3 : 1, paidTier: late ? 3 : 1, attempts: late ? 4 : 2, finishes: late ? 3 : 1, points: late ? 1012 : 742, first: { tier: late ? 2 : 1, points: late ? 870 : 742 } };
+  for (let i = 1; i <= (late ? 19 : 5); i++) {
+    const day = dayBefore(i); const sp = M.dailySpec(day); const tier = (i * 7 + (late ? 2 : 0)) % 4;
+    s.daily.records[day] = { ...M.newDailyRecord(sp.mode), best: 1, tier, paidTier: tier, attempts: 1 + (i % 3), finishes: 1, points: 520 + tier * 150 + (i * 37) % 90, first: { tier: Math.max(0, tier - 1), points: 500 } };
+  }
+  s.daily.completedTotal = late ? 48 : 6; s.daily.goldTotal = late ? 17 : 1;
+  // ladder
+  if (M.isUnlocked(s, 'ranked')) {
+    const R = late ? 1622 : 1284;
+    Object.assign(s.ranked, { rating: R, peak: late ? 1688 : 1310, tier: M.tierOf(R), peakTier: late ? 4 : 2, promoPaid: late ? 4 : 2, races: late ? 143 : 23, wins: late ? 41 : 6,
+      seasonsPlayed: late ? 3 : 0, season: { id: '2026-12', races: late ? 12 : 3, peakTier: M.tierOf(R) }, streak: late ? 4 : 0,
+      h2h: late ? { sable: [2, 5], freya: [4, 3], lux: [6, 1], arvid: [3, 3] } : { mika: [3, 1], jun: [1, 4], dario: [2, 2] }, bestScalp: late ? { id: 'freya', r: 1694 } : { id: 'jun', r: 1340 } });
+  }
+  // Time Attack records
+  const view = M.timeAttackView(s).filter((p) => p.available);
+  view.forEach((p, i) => {
+    if (!late && i > 3) return;
+    const medal = late ? [4, 3, 3, 2, 1, 3, 2, 4][i % 8] : [2, 1, 3, 0][i % 4];
+    const key = ['bronze', 'silver', 'gold', 'volt'][Math.max(0, medal - 1)];
+    s.timeAttack[p.key] = { ...M.newTimeAttackRecord(), bestLap: +(p.medals[key] * (medal ? 0.996 : 1.05)).toFixed(3), medal, medalPaid: medal, carId: M.ownedCarsOfClass(s, p.classId)[0], sessions: 3 + i, day: dayBefore(i % 5) };
+  });
+  s.timeAttack['T1:C'] = { ...(s.timeAttack['T1:C'] || M.newTimeAttackRecord()), bestLap: 17.853, medal: 2, medalPaid: 2, carId: 'nib', sessions: 9, day: dayBefore(1) };
+  s.ghostLinks.created = [GH.pbT1.id]; s.stats.ghostLinksCreated = 1; s.stats.ghostLinksBeaten = late ? 4 : 0;
+  // mastery and lifetime numbers
+  const odo = late ? [212000, 96000, 41000, 15500, 330000] : [52300, 9000];
+  Object.keys(s.garage.cars).forEach((id, i) => { const c = s.garage.cars[id]; c.odoM = odo[i % odo.length]; c.masteryPaid = M.masteryLevel(c.odoM); c.events = Math.round(c.odoM / 3100); c.wins = Math.round(c.events * 0.3); });
+  for (const id of Object.keys(s.garage.cars)) { if (M.masteryLevel(s.garage.cars[id].odoM) >= 2) M.grantCosmetic(s, `livery.works.${id}`); if (M.masteryLevel(s.garage.cars[id].odoM) >= 5) { M.grantCosmetic(s, `livery.master.${id}`); M.grantCosmetic(s, `title.master.${id}`); } }
+  Object.assign(s.stats, late ? { events: 412, playTimeS: 51200, distanceM: 1894000, wins: 148, podiums: 263, overtakes: 2210, deslots: 187, bestEdgeChain: 5.4, edgeTime: 9100, boostsFired: 1630, cleanEvents: 251, upgradesBought: 96, missionsCompleted: 131 }
+    : { events: 31, playTimeS: 4100, distanceM: 96400, wins: 9, podiums: 17, overtakes: 164, deslots: 22, bestEdgeChain: 2.6, edgeTime: 610, boostsFired: 121, cleanEvents: 14, missionsCompleted: 7 });
+  s.versus = { ...s.versus, matches: late ? 14 : 2, p1Wins: late ? 8 : 1, p2Wins: late ? 6 : 1 };
+  if (late && M.isUnlocked(s, 'tuning.gear')) { const t = M.setTuning(s, s.garage.current, 'T6', { gear: 2, magnet: M.isUnlocked(s, 'tuning.magnet') ? -1 : 0 }); if (t.ok) s = t.save; }
+  const coins = s.wallet.coins;
+  s = M.settleAchievements(s, { today: TODAY }).save;
+  s = M.clone(s); s.wallet.coins = coins;
+  return M.clearToasts(s);
+}
+save = buildState(q.get('state') || 'first');
+
+function endFakeRace() { hud.classList.remove('on'); racing = null; }
+
+function startFakeRace(spec) {
+  racing = spec;
+  ui.showHud();
+  hud.classList.add('on');
+  const bar = document.getElementById('hudbar');
+  bar.replaceChildren();
+  document.getElementById('hudlbl').textContent = spec.kind === 'tutorial' ? 'Shakedown (fake)' : `${spec.eventId} (fake race)`;
+  const btn = (label, fn) => { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; bar.appendChild(b); };
+  if (modes.isModeSpec(spec)) { modes.modeRaceButtons(spec, btn); return; }
+  if (spec.kind === 'tutorial') {
+    btn('Prompt: hold', () => ui.tutorial.prompt('hold', { step: '1 / 3' }));
+    btn('corner', () => ui.tutorial.prompt('corner', { step: '2 / 3' }));
+    btn('lane', () => ui.tutorial.prompt('lane', { step: '3 / 3' }));
+    btn('deslot', () => ui.tutorial.prompt('deslot', { duration: 3000 }));
+    btn('Finish shakedown', () => finishTutorial());
+    return;
+  }
+  for (const o of ['win', 'p3', 'last', 'gold', 'bronze', 'none']) btn(`Finish: ${o}`, () => finishRace(spec, o));
+  btn('Tip: boost', () => ui.tutorial.tip('boost'));
+}
+
+function finishTutorial() {
+  ui.tutorial.hide();
+  const out = M.completeTutorial(save);
+  if (out.ok) app.setSave(out.save);
+  endFakeRace();
+  ui.showResults({ kind: 'tutorial', coins: out.coins, notifications: out.notifications, spec: { kind: 'tutorial' } });
+}
+
+function finishRace(spec, outcome) {
+  const cfg = M.eventConfig(spec.eventId);
+  const r = cannedResult(save, cfg, outcome);
+  const commit = M.commitResult(save, r, { today: TODAY });
+  if (commit.ok) app.setSave(commit.save);
+  endFakeRace();
+  ui.showResults({ result: r, commit, field: cannedField(cfg, r, save), spec });
+}
+document.getElementById('hudpause').onclick = () => ui.pause();
+
+// ---------------------------------------------------------------------------------------------------------------
+const ui = createUI({ meta: M, app });
+if (q.get('reduce') === '1') ui.setSettings({ reduceMotion: true });
+if (q.get('hc') === '1') ui.setSettings({ highContrast: true });
+
+function resultsFor(eventId, outcome) {
+  const cfg = M.eventConfig(eventId);
+  const r = cannedResult(save, cfg, outcome);
+  const commit = M.commitResult(save, r, { today: TODAY });
+  if (commit.ok) app.setSave(commit.save);
+  ui.showResults({ result: r, commit, field: cannedField(cfg, r, save), spec: { kind: 'career', eventId, carId: r.carId } });
+  return commit;
+}
+
+function nextEventId() {
+  const v = M.careerView(save);
+  const L = v.leagues[v.highestLeague - 1];
+  const e = L.events.find((x) => x.state === 'open') || L.events.find((x) => x.state !== 'locked');
+  return e ? e.id : 'L1E1';
+}
+
+/** Open a screen the way the URL parameters do. */
+function open(screen, p = {}) {
+  const evId = p.event || nextEventId();
+  switch (screen) {
+    case 'title': ui.showTitle(); break;
+    case 'home': ui.showHome(); break;
+    case 'career': ui.showHome(); ui.go('career', { league: Number(p.league) || undefined }); break;
+    case 'event': ui.showHome(); ui.go('career', { league: M.eventConfig(evId).league }); ui.openSheet('eventCard', { eventId: evId }); break;
+    case 'results': ui.showHome(); ui.go('career'); resultsFor(evId, p.outcome || 'win'); break;
+    case 'tutresults': save = buildState('fresh'); ui.showTitle(); finishTutorial(); break;
+    case 'pause': ui.showHome(); ui.go('career'); return ui.startEvent({ kind: 'career', eventId: evId, carId: save.garage.current }).then(() => ui.pause());
+    case 'settings': ui.showHome(); ui.go('settings'); break;
+    case 'settingssheet': ui.showTitle(); ui.openSheet('settings'); break;
+    case 'tutorial': return ui.startTutorial().then(() => ui.tutorial.prompt(p.prompt || 'hold', { step: '1 / 3' }));
+    case 'toasts': ui.showHome(); setTimeout(() => ui.notify([
+      { type: 'achievement', name: "Winner's Circle", numeral: 'I', goal: 'Win an event against opponents', coins: 100 },
+      { type: 'unlock', id: 'feature:timeAttack' }]), 300); break;
+    case 'confirm': ui.showHome(); ui.confirm({ title: 'Quit the race?', text: 'This run will not count: no coins, stars or progress.', ok: 'Quit', cancel: 'Keep racing', danger: true }); break;
+    case 'coach': ui.showHome(); setTimeout(() => ui.tutorial.point('[data-tile="garage"]', { text: 'Upgrade here' }), 200); break;
+    case 'veil': ui.showHome(); ui.showVeil('Loading'); break;
+    default: { const done = modes.openMode(screen, p); if (done) return done; ui.showHome(); ui.go(screen, p); break; }
+  }
+  return Promise.resolve();
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const finishResults = () => { const top = document.querySelector('.vl-results'); if (top) top.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); };
+const visible = (el) => el.getClientRects().length > 0;
+const nameOf = (el) => String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className).split(' ').filter((c) => c.startsWith('vl-') && !/^vl-(d-|display|1l|caption|body)/.test(c))[0] || el.tagName.toLowerCase();
+const probes = {
+  // text cut with an ellipsis
+  overflow: () => [...document.querySelectorAll('.vl-ui *')].filter((el) => getComputedStyle(el).textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth + 1 && visible(el))
+    .map((el) => `${nameOf(el)}: ${el.textContent.slice(0, 40)}`),
+  // touch targets under 44 px
+  smallTargets: () => [...document.querySelectorAll('.vl-ui button, .vl-ui input, .vl-ui a')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.width < 43.5 || r.height < 43.5); })
+    .map((el) => `${nameOf(el)} ${Math.round(el.getBoundingClientRect().width)}x${Math.round(el.getBoundingClientRect().height)} ${el.textContent.slice(0, 20)}`),
+  // anything sticking out of the viewport sideways (the league strip scrolls on purpose)
+  hscroll: () => [...document.querySelectorAll('.vl-ui *')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > innerWidth + 1 || r.left < -1) && !el.closest('.vl-leagues') && !el.closest('.vl-sr') && !el.closest('svg'); })
+    .map((el) => `${nameOf(el)} ${Math.round(el.getBoundingClientRect().left)}..${Math.round(el.getBoundingClientRect().right)}`).slice(0, 12),
+  // fixed boxes whose content is taller or wider than they are
+  clipped: () => [...document.querySelectorAll('.vl-ui .vl-btn, .vl-ui .vl-tile, .vl-ui .vl-stat, .vl-ui .vl-target, .vl-ui .vl-lg, .vl-ui .vl-chip')].filter((el) => visible(el) && (el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2))
+    .map((el) => `${nameOf(el)}: ${el.textContent.slice(0, 30)}`),
+};
+
+/** Visit every screen in every state at this viewport; list layout problems. */
+async function audit() {
+  const cases = [];
+  for (const st of ['fresh', 'tutdone', 'first', 'gate', 'mid', 'late', 'champ']) {
+    cases.push([st, 'title'], [st, 'home']);
+    if (st === 'fresh') continue;
+    for (let l = 1; l <= 6; l++) cases.push([st, 'career', { league: l }]);
+  }
+  for (const id of M.EVENT_IDS) cases.push(['champ', 'event', { event: id }], ['first', 'event', { event: id }]);
+  for (const [id, o] of [['L1E1', 'win'], ['L1E1', 'last'], ['L1E3', 'gold'], ['L1E3', 'none'], ['L1E5', 'silver'], ['L1E7', 'bronze'], ['L1E6', 'p3'], ['L1B', 'win'], ['L1B', 'loss']]) {
+    cases.push(['gate', 'results', { event: id, outcome: o }]);
+  }
+  for (const [id, o] of [['L6E8', 'win'], ['L6E5', 'gold'], ['L6E7', 'gold'], ['L6E4', 'none'], ['L6B', 'win'], ['L5B', 'loss'], ['L3E6', 'last']]) {
+    cases.push(['champ', 'results', { event: id, outcome: o }]);
+  }
+  cases.push(['fresh', 'tutresults'], ['mid', 'pause', { event: 'L2E5' }], ['mid', 'settings'], ['mid', 'settingssheet'], ['mid', 'confirm'], ['mid', 'garage']);
+  const problems = [];
+  let visited = 0;
+  ui.setSettings({ reduceMotion: true });   // entry transforms would read as horizontal overflow
+  for (const [st, screen, p] of cases) {
+    endFakeRace();
+    save = buildState(st);
+    await open(screen, p || {});
+    if (screen === 'results' || screen === 'tutresults') finishResults();
+    await sleep(30);
+    visited++;
+    const tag = `${st}/${screen}${p ? `(${p.event || p.league || ''}${p.outcome ? ` ${p.outcome}` : ''})` : ''}`;
+    for (const [kind, fn] of Object.entries(probes)) for (const hit of fn()) problems.push({ kind, where: tag, hit });
+    ui.toasts.clear();
+  }
+  endFakeRace();
+  ui.setSettings({ reduceMotion: false });
+  save = buildState('first');
+  ui.showHome();
+  const uniq = (kind) => [...new Set(problems.filter((x) => x.kind === kind).map((x) => x.hit))];
+  return {
+    viewport: `${innerWidth}x${innerHeight}`, visited,
+    counts: Object.fromEntries(Object.keys(probes).map((k) => [k, uniq(k).length])),
+    overflow: uniq('overflow').slice(0, 40), smallTargets: uniq('smallTargets').slice(0, 20), hscroll: uniq('hscroll').slice(0, 20), clipped: uniq('clipped').slice(0, 20),
+    where: Object.fromEntries(['smallTargets', 'hscroll', 'clipped'].map((k) => [k, [...new Set(problems.filter((x) => x.kind === k).map((x) => x.where))].slice(0, 8)])),
+  };
+}
+
+/** Play the first session through the real router with the fake app. */
+async function selfcheck() {
+  const failed = [];
+  let pass = 0;
+  const ok = (cond, what) => { if (cond) pass++; else failed.push(what); };
+  const $ = (sel) => document.querySelector(`.vl-ui ${sel}`);
+  const $$ = (sel) => [...document.querySelectorAll(`.vl-ui ${sel}`)];
+  const click = (sel) => { const el = $(sel); if (!el) { failed.push(`missing ${sel}`); return false; } el.click(); return true; };
+  const hudBtn = (text) => [...document.querySelectorAll('#hudbar button')].find((b) => b.textContent.includes(text));
+  const esc = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+  const sumShown = () => Number(($('.vl-rw__sum .vl-num') ? $('.vl-rw__sum .vl-num').getAttribute('aria-label') : '').replace(/[^0-9]/g, ''));
+  endFakeRace(); log.length = 0;
+  save = buildState('fresh');
+  ui.showTitle();
+  ok(ui.current().name === 'title' && ui.mode === 'menu', 'title is shown in menu mode');
+  ok(!!$('.vl-title__go') && !$('.vl-title .vl-btn--ghost'), 'a fresh title has one button');
+  click('.vl-title__go');
+  ok(!!document.querySelector('.vl-veil.is-on'), 'veil while the app loads');
+  await sleep(350);
+  ok(ui.mode === 'race' && log.some((l) => l[0] === 'startEvent' && l[1].kind === 'tutorial'), 'RACE on a fresh save starts the shakedown');
+  ok(getComputedStyle($('.vl-layer--screen')).display === 'none' && !document.querySelector('.vl-veil.is-on'), 'menus and veil are hidden during a race');
+  ui.tutorial.prompt('hold');
+  await sleep(250);
+  ok(!!$('.vl-tut.is-in') && getComputedStyle($('.vl-tut')).pointerEvents === 'none', 'the prompt shows and never takes input');
+  ok(ui.tutorial.tip('boost') === true && ui.tutorial.tip('boost') === false && save.tutorial.tipsSeen.includes('boost'), 'a tip shows once per save');
+  hudBtn('Finish shakedown').click();
+  await sleep(60);
+  ok(ui.current().name === 'results' && ui.mode === 'results' && !$('.vl-tut.is-in'), 'shakedown results; the prompt is gone');
+  ok(save.tutorial.done && save.wallet.coins === 150, 'the shakedown paid 150');
+  finishResults();
+  await sleep(30);
+  ok(sumShown() === 150 && $('.vl-results').classList.contains('is-done'), 'a tap finishes the sequence and the count-up');
+  click('.vl-res__foot .vl-btn--primary');
+  ok(ui.current().name === 'career' && !!$('.vl-sheet--eventCard') && ui.mode === 'menu', 'First race: career map with the L1E1 card open');
+  ok($('.vl-ecard__title') && $('.vl-ecard__title').textContent === 'Switch On', 'the event card is Switch On');
+  click('.vl-ecard__foot .vl-btn--primary');
+  await sleep(350);
+  ok(ui.mode === 'race' && log.some((l) => l[0] === 'startEvent' && l[1].eventId === 'L1E1' && l[1].carId === 'nib'), 'Start hands { kind, eventId, carId } to the app');
+  ui.pause();
+  ok(!!$('.vl-sheet--pause') && log.some((l) => l[0] === 'pauseRace'), 'the pause sheet opens and tells the app');
+  esc();
+  ok(!$('.vl-sheet--pause') && log.some((l) => l[0] === 'resumeRace'), 'Esc resumes');
+  esc();
+  ok(!!$('.vl-sheet--pause'), 'Esc during a race pauses');
+  $$('.vl-pause .vl-btn').find((b) => b.textContent.includes('Quit')).click();
+  await sleep(20);
+  ok(!!$('.vl-sheet--_confirm'), 'Quit asks first');
+  $$('.vl-dialog .vl-btn').find((b) => b.textContent.includes('Quit')).click();
+  await sleep(20);
+  ok(ui.mode === 'menu' && ui.current().name === 'career' && log.some((l) => l[0] === 'quitRace') && save.wallet.coins === 150, 'quitting returns to the map and commits nothing');
+  ui.openSheet('eventCard', { eventId: 'L1E1' });
+  click('.vl-ecard__foot .vl-btn--primary');
+  await sleep(350);
+  const before = save.wallet.coins;
+  hudBtn('Finish: win').click();
+  await sleep(60);
+  const early = sumShown();
+  finishResults();
+  await sleep(30);
+  ok(early < sumShown() && sumShown() === save.wallet.coins - before, `the total counts up to the coins actually paid (${sumShown()})`);
+  ok($$('.vl-cls__row').length === 4 && !!$('.vl-cls__row.is-me'), 'classification has 4 rows with the player highlighted');
+  ok($$('.vl-rstars__row.is-new').length === 3, 'a clean win marks three new stars');
+  ok($$('.vl-unl__card').some((c) => c.textContent.includes('Garage')), 'Garage unlock card');
+  ok(!!$('.vl-res__foot .vl-btn.is-hot'), 'the Garage button is highlighted when it has just unlocked');
+  ok(save.ui.toasts.length === 0 && ui.toasts.pending() === 0, 'nothing is left to toast over the results');
+  const labels = $$('.vl-res__foot .vl-btn__label').map((b) => b.textContent);
+  ok(labels.join(',') === 'Next,Retry,Garage', `buttons are Next, Retry, Garage (${labels.join(',')})`);
+  $$('.vl-res__foot .vl-btn').find((b) => b.textContent.includes('Retry')).click();
+  await sleep(350);
+  ok(ui.mode === 'race' && ui.current().name === 'career', 'Retry starts the same event and drops the stale results screen');
+  hudBtn('Finish: p3').click();
+  await sleep(60);
+  click('.vl-res__foot .vl-btn--primary');
+  ok(ui.current().name === 'career' && $('.vl-ecard__title') && $('.vl-ecard__title').textContent === 'Table Stakes', 'Next opens the next event card');
+  esc();
+  ok(!$('.vl-sheet'), 'Esc closes the sheet');
+  esc();
+  ok(ui.current().name === 'home', 'Esc goes back to the hub');
+  const garage = $('[data-tile="garage"]');
+  ok(garage && !garage.classList.contains('is-locked') && garage.classList.contains('is-new'), 'the Garage tile is unlocked and new');
+  ok($('[data-tile="ranked"]').classList.contains('is-locked') && $('[data-tile="ranked"]').textContent.includes('Beat Pip Tamsin'), 'the Ranked tile says what unlocks it');
+  garage.click();
+  ok(ui.current().name === 'garage' && save.ui.seen.includes('feature.garage') && !!$('.vm-garage'), 'a tile opens its screen (engineer B\'s garage) and clears NEW');
+  ui.registerHubTile({ id: 'garage', sub: () => 'replaced' });
+  ui.back();
+  ok($('[data-tile="garage"]').textContent.includes('replaced'), 'registerHubTile replaces a tile by id');
+  ok(ui.tutorial.point('[data-tile="garage"]', { text: 'Upgrade here' }) && !!$('.vl-coach'), 'a coach mark points at a control');
+  ui.go('career');
+  ok(!$('.vl-coach'), 'the coach mark leaves with its screen');
+  ui.registerResultsPanel('probe', () => { const d = document.createElement('div'); d.className = 'probe'; d.textContent = 'panel'; return d; });
+  const c2 = resultsFor('L1E2', 'win');
+  ok(c2.ok && !!$('.vl-res__after .probe'), 'registerResultsPanel adds a block after the rewards');
+  ui.setSettings({ reduceMotion: true, highContrast: true });
+  ok(document.documentElement.classList.contains('vl-reduce-motion') && document.documentElement.classList.contains('vl-high-contrast') && settingsStore.reduceMotion === true, 'settings apply their classes and persist through the app');
+  ui.setSettings({ reduceMotion: false, highContrast: false });
+  ui.notify({ type: 'unlock', id: 'feature:timeAttack' });
+  await sleep(50);
+  ok(!!$('.vl-toast') && $('.vl-toast').textContent.includes('Time Attack'), 'a meta notification becomes a toast');
+  ui.toasts.clear();
+  ui.showHome();
+  ok(ui.back() === false && ui.current().name === 'home', 'back at the root of the stack reports false');
+  return { pass, fail: failed.length, failed };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Engineer B: the garage and mode half of the harness lives in ui-modes.js (canned mode runs, the versus loop,
+// modecheck, maudit, shotlist).
+const modes = createModeHarness({
+  M, ui, app, log, TODAY, GH, DAILY_REF, ghost: __ghost, hud, buildState, buildStateA, cannedResult, cannedField, open, endFakeRace, sleep, finishResults, visible,
+  get save() { return save; }, set save(v) { save = v; }, get racing() { return racing; }, set racing(v) { racing = v; },
+});
+
+const screen = q.get('screen') || 'home';
+open(screen, { ...Object.fromEntries([...q].filter(([k]) => !['state', 'screen', 'bg', 'reduce', 'hc', 'keys', 'blur', 'finish'].includes(k))),
+  event: q.get('event') || undefined, outcome: q.get('outcome') || undefined, league: q.get('league') || undefined, prompt: q.get('prompt') || undefined });
+if (q.get('finish') === '1') setTimeout(finishResults, 300);
+
+window.__vl = {
+  ui, app, meta: M, log, ready: false,
+  go: (name, params) => ui.go(name, params),
+  open, audit, selfcheck,
+  modResults: modes.modResults, maudit: modes.maudit, shotlist: modes.shotlist, modecheck: modes.modecheck, probesB: modes.probesB, GH,
+  /** Engineer B: switch the save state and open a screen in one call (screenshot runs). */
+  show: async (state, screen, params = {}, o = {}) => {
+    endFakeRace(); modes.resetVersus(); ui.toasts.clear();
+    save = buildState(state);
+    await open(screen, params);
+    if (screen === 'modresults' && o.finish !== false) { await sleep(40); finishResults(); }
+    await sleep(o.wait || 200);
+    if (o.end) for (const sc of document.querySelectorAll('.vl-ui .vl-scroll')) sc.scrollTop = o.end === true ? sc.scrollHeight : o.end;
+    return `${state}/${screen}`;
+  },
+  result: resultsFor,
+  state: (name) => { save = buildState(name); ui.showHome(); },
+  ...probes,
+};
+setTimeout(() => { window.__vl.ready = true; }, 100);
+</script>
+</body>
+</html>

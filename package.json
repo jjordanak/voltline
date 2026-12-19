@@ -1,0 +1,7 @@
+{
+  "name": "voltline",
+  "private": true,
+  "type": "module",
+  "description": "Voltline — a 3D slot-racing PWA. No build step; this file only makes Node treat src/ as ES modules for tests.",
+  "scripts": { "test": "node --test tests/" }
+}

@@ -1,0 +1,186 @@
+{
+ "failedVerification": [
+  {
+   "id": "R1-CORE-04",
+   "area": "core",
+   "title": "The AI never makes contact: Roxy's bump signature and the pusher trait never fire",
+   "severity": "minor",
+   "files": [
+    "src/core/ai/relations.js",
+    "src/core/ai/driver.js",
+    "src/core/ai/forward.js"
+   ],
+   "originalRepro": "for t in T1..T11: node tools/sim-race.mjs --track $t --repeat 8. Roxy: node tools/sim-race.mjs --event L2B --human 0.8 --seed 1..6 --log --short. Player taking hits: node /tmp/vlr/run1.mjs <tracks> slow:0.82 2; node /tmp/vlr/slowlead.mjs.",
+   "expected": "03 \u00a71.9 and \u00a72: pushers (Roxy, Kofi) push on straights at a closing speed of 1.2 m/s or less. Roxy may bump on a straight: closing at 3 m/s or less, at least 8 s apart, never within braking distance + 40 m of a corner. Her duel tell is 0.6\u20131.4 self-inflicted deslots under pressure.",
+   "fixAttempt": "Instrumented the gates. The push/bump window did open, but the forward model's stopping test required every driver to be able to stop short of the lead at zero closing speed, so the contact band could never be used. Two more things blocked contact: a near miss restarted Roxy's 8 s window, and the AI read a car accelerating away about 0.5 m/s slow. Fixes: forward.js now uses the band in the gap and stopping tests. In relations.js, pushes also need the next corner beyond braking distance + 40 m, Roxy's window restarts only on a real touch (perceived gap < 0.1 m), and the lead's speed is advanced over the perception delay inside the band. Roxy's 03 \u00a72 tell measured 0.1\u20130.3 self-deslots per duel, so her signature gets pressMul 2.5 (roster.js, noise.js, driver.js). Test: ai 'contact within 03 \u00a71.9 / \u00a72: \u2026'.",
+   "verifierEvidence": "The listed repros barely change. 88 all-AI races (sim-race --track T1..T11 --repeat 8): 1,037 overtakes and 2 contacts, both on T11 (was 0). Scripted slow player (run1.mjs slow:0.82, 22 runs, plus slowlead.mjs, 16 runs): hitsTaken 0 in 38 of 38. Every bump counted there is the player hitting an AI car. Roxy duel L2B --human 0.8, seeds 1-6: 0 bumps; Roxy starts on grid 1 and leads. More variants: 44 races with a slow scripted player (/tmp/vverify/aicontact.mjs) gave 2 AI-caused contacts, both Roxy against another AI, none on the player. 42 career races in L3/L4 plus duels (/tmp/vverify/kofisurvey.mjs) gave 1 Kofi push. I ran the fixer's own scenario (a slower car in the AI's lane for 80 s) with the AI's lane changes on, as in a real race (/tmp/vverify/contactlanes.mjs). Across all 11 layouts, Roxy, Kofi and Nell simply pass: 0 bumps, 0 pushes. Contact appears only with overrides {lanes:false}, which the passing ai test uses (7 Roxy bumps, 2 Kofi pushes reproduced with lanes off). L2B with the player starting ahead in Roxy's lane, slower (/tmp/vverify/roxyblock.mjs, 16 duels): 0 pushes, 0 bumps. Roxy's tell also misses its target. Running the fixer's own /tmp/rc/roxyduel.mjs gives 0.45 self-deslots per duel with a 0.85 follower over 60 seeds (claimed 0.70; 03 \u00a72 asks for 0.6-1.4), 0.38 with 0.9, and 0.25 with 0.95 (claimed 0.35). The gates now open in a constructed lanes-off case, and 03's limits are respected when contact happens. But in real races the AI still essentially never makes contact, and the Roxy numbers do not reproduce. ref-laps --check 0.00 % (REF laps unchanged, as claimed)."
+  },
+  {
+   "id": "R1-META-02",
+   "area": "meta",
+   "title": "Medal and target times round to the nearest 0.01 s, so a lap equal to the REF misses gold by a few ms",
+   "severity": "minor",
+   "files": [
+    "src/meta/data/ref.js",
+    "src/meta/daily.js"
+   ],
+   "originalRepro": "node /tmp/vlp/dailyta.mjs 2026-12-20,2026-12-21,2026-12-27,2026-12-28,2027-01-03; node /tmp/vlp/reflap.mjs",
+   "expected": "02 \u00a78.3 / \u00a76.2.4: 'Gold = 1.00 \u00d7 PL', so a lap equal to the REF earns gold.",
+   "fixAttempt": "src/meta/data/ref.js: new ceilLap2(x)=ceil(x\u00b7100\u22121e-9)/100 is used for all four medals in medalTimesFromLaps, and new lapWithin compares laps in whole milliseconds. The REF lap of 18.9604 shown as 18.960 missed an 18.96 gold even after rounding up, so the ms compare is needed too. medalForLap, commit.js applyMedals lapsUnder and daily.js dailyTierOf use lapWithin; daily.js dailyTargets uses ceilLap2. Medal-table tests updated and regression tests added.",
+   "verifierEvidence": "The reward side is fixed. `node /tmp/vlp/dailyta.mjs 2026-12-20,2026-12-21,2026-12-27,2026-12-28,2027-01-03` gives the REF tier 3 on all 5 days (23.562\u226423.57, 18.960\u226418.96, 25.424\u226425.43, 25.623\u226425.63, 23.851\u226423.86); before it was silver on all 5. `reflap.mjs`: T1 C L3 17.525 \u2192 medal 3. ceilLap2 and lapWithin are correct, and medalForLap, commit lapsUnder and dailyTierOf use them. However, my /tmp/vlv/dailyui.mjs shows that on 2026-12-21, one of the repro days, the REF lap is 18.96036807 and commit says tier 3 (gold), but src/ui/hud/timing.js medalOf, the results lap badge (src/ui/screens/results.js:209, fed payload.medals) and core result.medal all say silver (2). The same lap would raise the in-race 'SILVER MEDAL' banner (src/ui/hud/banners.js:199-202). So for a lap equal to the REF the player sees silver in the race and on the lap row, and gold on the tier stamp. Before the fix every display agreed; the millisecond compare exists only in meta. The fixer documented the core result.js case but not the UI. The economic symptom in the issue is also unchanged: across three new career runs the typical player still got bronze on all four December TA Dailies (170\u2013350 coins, against about 750\u2013790 on other days). That is a target-factor/difficulty question, not rounding."
+  },
+  {
+   "id": "R1-APP-05",
+   "area": "app",
+   "title": "Any module load or link failure leaves the splash spinning with no message",
+   "severity": "minor",
+   "files": [
+    "index.html",
+    "src/app/main.js",
+    "tools/build-sw-list.mjs"
+   ],
+   "originalRepro": "Any condition that stops main.js from running: the mixed cache of R1-APP-01, a module 404, or a browser without import maps (Safari < 16.4).",
+   "expected": "The #fatal box explains that the game could not start.",
+   "fixAttempt": "New src/app/boot.js, a classic script in old syntax and the first script in index.html (it is listed in sw-files.js automatically). It shows #fatal with a Reload button when a module script reports a load error, when an uncaught same-origin error happens before main.js starts, or when main.js has not started 15 s after the page began and nothing has downloaded for 4 s. main.js calls window.__vlBoot.started() as its first statement, and its own fatal() reuses the same box. Added a #fatal button style.",
+   "verifierEvidence": "The stated failure cases are fixed (s05_fatal.py, s05b). #fatal 'Voltline could not start' with Reload appeared 1.3 s after a 404 on src/core/prng.js (screenshot checked), 1.0 s after a missing-export link error, 0.6 s after a module that throws at evaluation, and 0.7 s with no import map ('Failed to resolve module specifier \"three\"'). A healthy boot showed no box (ready at 0.8 s, still none at 25 s). New problem from the 15 s / 4 s-quiet rule (s05c_trickle.py): lib/three.core.js trickled in over 24 s while every other file arrived at once. The guard showed #fatal at 15.8 s while that file was still downloading; at 24.0 s main.js started and the game was ready on the title (__vl.ready true), but #fatal stayed on top of it (elementFromPoint at screen centre is inside #fatal; screenshot /tmp/vfy-app/shots/05c-trickle-end.png). started() only sets a flag, and nothing in boot.js or main.js hides a box the timeout rule showed. So a slow or stalled cold first visit can end on a permanent 'could not start' screen over a working game. Over HTTP/2 + gzip with Chrome throttling at 240 kbps, a real 5.0 s gap with nothing finishing (36.8 to 41.8 s) did occur; the guard did not fire there only because the render-blocking CSS delayed boot.js and its timer. Suggested fix: have started() hide a #fatal that the timeout rule showed (not one from a real error), or skip the timeout rule while preloaded resources are still outstanding."
+  },
+  {
+   "id": "R1-UI-08",
+   "area": "ui",
+   "title": "Ranked standings show the player's rating and tier during placement, and the tier letters are ambiguous",
+   "severity": "minor",
+   "files": [
+    "src/ui/screens/ranked.js"
+   ],
+   "originalRepro": "Finish ranked race 1, open Ranked > Standings.",
+   "expected": "03 \u00a78.8: tier and rating stay hidden until race 5, as the header and results already do. Tier badges can be told apart.",
+   "fixAttempt": "widgets.js tierBadge uses two-letter TIER_MARKS (Sp Cu Su Ar St Vo); ranked.js standings during placement: player row '?' rank, violet '?' badge, 'Placing' instead of rating, row moved last and to-go tags hidden so the order does not leak the rating.",
+   "verifierEvidence": "The tier marks part is fixed: six distinct two-letter marks (Vo/St/Ar/Su/Cu/Sp). The placement hiding still leaks. Real app with ranked.races=1 and rating 1045, Standings tab: the AI rows keep meta.standings rank numbers, which count the player's slot. The list reads '18 Pip Tamsin 1,086' then '20 Hollis Pike 1,034', with '? Player Placing' at the bottom; the missing number is 19 (screenshot /tmp/vfy/b/V1_stand2.png looked at). The player can still read their place (19th), their rating bracket (1,034-1,086) and their tier (Spark, the badge of both neighbours), which the fix meant to hide by moving the row last. Fix: renumber the AI rows 1..24, or show no numbers, during placement."
+  },
+  {
+   "id": "R2-CORE-02",
+   "area": "core",
+   "title": "A car stopped inside a lane-change zone: AI cars freeze half-way through a lane change at 0 m/s, or queue with a free lane beside them, until the marshal ghosts it",
+   "severity": "minor",
+   "files": [
+    "src/core/ai/lanes.js",
+    "src/core/ai/relations.js",
+    "src/core/ai/forward.js"
+   ],
+   "originalRepro": "node /tmp/vlr2/zonestop.mjs T1 (also T6, T3): the player stops at 25/45/65 % of the longest zone's start window, 3 grid slots x 4 seeds. Trace: node /tmp/vlr2/zonestop2.mjs T1 1 4 0.25. Browser: quick race on T1, setBot(true) to about 10 s, then setBot(false) so the car stops in the zone at 297-432 m.",
+   "expected": "With 40-100 m of start window left and an empty lane beside it, the AI changes lanes around the stopped car (R1-CORE-02's 5 s lane cost). A started change finishes, and no car stands across two lanes.",
+   "fixAttempt": "src/core/ai/lanes.js: exported doomedChange(D, me) and clearLength(track). No change is armed and an armed one is cancelled when the 9.6 m of travel to lateral clearance would bring the car within 1 m (relations' CLEAR_MARGIN) of the car ahead in the lane it leaves (that car keeps braking as seen; a shoved one, perceived a > 120 m/s\u00b2, brakes hard). stopping(): a car below 10 m/s braking to below 3 m/s within 0.5 s counts as stopped for the 5 s lane cost. L.escape: with that cost on its own lane an AI may change a second time in the zone with company and takes the best lane on the other side if the step to its best lane is unsafe. A queued edge never reverses the change under way. src/core/ai/relations.js: a car already clear sideways (clearDistance 0) is never the lead, which removed the stand at u 0.61-0.70 beside a stopped car (the marshal never fired for it). Zone rule and marshal unchanged. DECISIONS line added. Regression test in new file tests/core/ai-zones.test.mjs (ai.test.mjs was over 900 lines): doomedChange unit cases plus T1 zone stops (18 runs); fails on the old AI. Rush REF runs move, so src/meta/data/ref.generated.js was regenerated: only L1E7/L5E5/L6E4 parLap and edgeTime changed against the 19:07 file.",
+   "verifierEvidence": "The exact repro passes. node /tmp/vlr2/zonestop.mjs on T1/T6/T3 at skill 0.75 gives 0/0/0 runs with an AI car in CHANGING below 0.5 m/s for more than 1 s (pre-fix tree 12/9/10). Queues that end only at the marshal: 10/13/9 (pre-fix 13/19/9). At other stop points (0.1/0.35/0.55/0.8/0.95 of the window) the same three tracks give 0 stalls in 180 runs. ai-zones.test passes now and fails on the pre-fix code ('stood ... 2.57 s').\n\nTwo things break it:\n\n1. The fixer's trace claim does not reproduce. They said node /tmp/vlr2/zonestop2.mjs T1 1 4 0.25 has 'every car goes round, no marshal'. My re-run: wren (5 m behind) and benny queue at 0 m/s, idle, in lane 1 with lane 0 empty and about 96 m of start window left, until '33.80 marshal player'.\n\n2. The original symptom (an AI car frozen half-way through a lane change at 0 m/s until the marshal) still shows up in nearby variants. I used the same script with only the layout or AI skill changed (/tmp/vlv2/zsq.mjs):\n- T2, skill 0.75: 2/36 runs, 2.52 s and 2.17 s. The pre-fix tree had 20/36; the 2.17 s case (dot, lane 1 to 2, u 0.13) is identical before and after the fix.\n- T10, skill 0.75: 2/36, 2.31 s and 2.33 s.\n- T3 (one of the original repro tracks) at skill 0.95: 1/36, 2.46 s.\n- T2 at skill 0.95: 3/36, about 2.3-2.4 s.\n\nTwo routes past doomedChange, both traced:\n(a) The queued second step of a double change. On T2 gp1 s2 f0.25, dot's 0->1 change ends at 43.38 and its queued 1->2 step starts at once (no laneArmed event) at 12 m/s, about 4 m behind the stopped queue. It then stands at u 0.13 for 2.2 s until the marshal. The queued-edge path in steer() checks chopped and unsafeAhead but never doomedChange.\n(b) Right after a rear-end. /tmp/vlv2/t3tick.mjs on T3 gp3 s1 f0.65 at skill 0.95: dot hits the braking player at 32.558 (17.2 m/s closing). At 32.775 it starts a lane change with a 0.96 m bumper gap while the player is braking at about 29 m/s\u00b2 (true speed falling 0.24 m/s per tick). It then stands at v=0 for 2.46 s until the marshal. The SHOVE_A > 120 m/s\u00b2 rule did not catch this. T10 gp2 s2 f0.45 (teo) follows the same bump-then-change pattern.\n\nOther checks:\n- Some queues still form with a free lane beside: on T6 a car 56-84 m back with both side lanes free waits 4 s behind another queued car.\n- Rear-ends at 20+ m/s into the stopped car are as common as before (T1 8 vs 10, T6 20 vs 26, T3 12 vs 9). This was already there and is not caused by the fix.\n- ref-laps --check: worst drift 0.00 %. Full test suite passes."
+  },
+  {
+   "id": "R2-META-02",
+   "area": "meta",
+   "title": "Sable (L4B) is a wall no upgrade or tuning gets past, harder than rival 5 and the Champion below skill 0.85; L2B and L6E3 do the same to weaker players",
+   "severity": "major",
+   "files": [
+    "src/meta/data/career.js",
+    "tools/balance.mjs"
+   ],
+   "originalRepro": "node /tmp/vlp2/duels.mjs L4B,L5B,L6B 0.65,0.70,0.75,0.80,0.85 16 max. Real session: node /tmp/vlp2/tunedduel.mjs 0.8 8; node /tmp/vlp2/sessduel.mjs L2B nib 6 0.65,0.70,0.75 12. Weak career: node /tmp/vlp2/career.mjs weak 30 60",
+   "expected": "Rivals get harder with the rival number. Losing funds the upgrades that close the gap (02 \u00a76.1), a struggling player can be over-levelled (\u00a76.4), and the rule-15 hint gives a way forward.",
+   "fixAttempt": "Sable (L4B) moved from Anvil 6 at skill 1.00 / magnet +3 to Anvil 5 at 1.00 with gear -1 / magnet +4. New rule: no rival drives a maxed car (aiLevelFor caps duels at 5), so Roxy (L2B) is Ratchet 5 at 0.90. New level-6 rule: an event whose AI is at level 6 keeps its lead skill at or below the league's typical skill. This lowered L4E7 0.871 -> 0.84, L4E8 0.85 -> 0.84 and L6E3 0.88 -> 0.855. New checks in tools/balance-checks.mjs (run with node tools/balance.mjs --checks): the data rules, a maxed main car at typical-0.05 wins at least 15 % of every racing event, and duel win rates at skill 0.75 / 0.80 / 0.85 never rise more than 10 points from one rival to the next (48 seeds). Data-rule test added to tests/balance. Refs regenerated. Added a DECISIONS line.",
+   "verifierEvidence": "Original repro `duels.mjs L4B,L5B,L6B 0.65..0.85 16 max`. L4B with a maxed Skitter: 0/16, 0/16, 0/16 at 0.65 / 0.70 / 0.75 (unchanged), 4/16 at 0.80 (was 1/24), 12/16 at 0.85. L5B: 0/1/4/6/15. L6B: 0/0/6/12/15. So below 0.85 Sable is still harder than rival 5 and the Champion. With 32 fresh seeds (/tmp/vmr2/duels2.mjs), maxed win rate at 0.75 / 0.80: L4B 1/32 and 10/32, L5B 6/32 and 21/32, L6B 15/32 and 25/32. `sessduel L2B nib 6`: 1/12, 3/12, 5/12 at 0.65 / 0.70 / 0.75 (0.65 unchanged at 1/12). L6E3 with Skitter 6 at 0.80 wins 1/16 (was 1/12, unchanged). Weak career (`career.mjs weak 30 60`), run 1: Sable first passed on attempt 46 of 50 (was 23), champion at 1289 min = 21.5 h (was 18.3 h). Run 2: Sable passed first try but with 1 win in 6; champion 1119 min (18.7 h). Weak players still sit behind a wall that no garage removes. What did improve: tunedduel 0.8 8 gives 1/2/2/6/1/1 of 8 (magnet +3 = 6/8). `node tools/balance.mjs --checks` gives CHECKS OK (380 s), same numbers as the fixer, including L4B 22 % at 0.79. The fixer called it a partial fix for weak players; the repro agrees."
+  },
+  {
+   "id": "R2-META-04",
+   "area": "meta",
+   "title": "Daily TA tiers are far harder than every other weekday: TA days never reach gold, while RUSH days give gold to the weakest player",
+   "severity": "minor",
+   "files": [
+    "src/meta/data/missions.js",
+    "src/meta/daily.js",
+    "docs/DECISIONS.md"
+   ],
+   "originalRepro": "node /tmp/vlp2/dailyta.mjs (TA); node /tmp/vlp2/dailymode.mjs <Thursdays> 0.6,0.7 (RUSH); best tier per weekday from the weak/typical/strong career JSONs of /tmp/vlp2/career.mjs",
+   "expected": "The Daily rewards driving on a comparable scale every day (03 \u00a76.2, 1,000 = REF), with similar tier rates across weekdays at the same skill.",
+   "fixAttempt": "DAILY_TA_FACTORS changed from 1.08/1.03/1.00 to 1.08/1.05/1.03. Added a Daily-only DAILY_RUSH_TIER_FACTORS of 0.75/0.90/1.00, used by dailyTargets and spec.tiers; career RUSH_TIER_FACTORS and MEDAL_FACTORS are unchanged. Updated the daily tests and fixtures and added review-r2 tests. Added a DECISIONS line (lead ruling on 02 \u00a78.3; needs a human playtest).",
+   "verifierEvidence": "TA half fixed. `node /tmp/vlp2/dailyta.mjs`: skill 1.0 gets gold on 4/4 TA days (was silver); 0.9 gets gold / bronze / silver / silver. Single tries with /tmp/vlmeta2/dailyrate.mjs (10 TA, 4 RACE, 4 ELIM, 8 RUSH days, 3 tries each). Gold at 0.9: TA 40 %, RACE 75 %, ELIM 83 %, so TA is within 2x. At 0.6 and 0.75, TA / RACE / ELIM gold is 0 %. RUSH half not fixed. The original repro `dailymode.mjs` on 4 Thursdays still gives skill 0.6 gold on 2 of 4 days (12-17, 12-31), and 0.7 the same. RUSH single tries: 0.6 gets gold 8 % and silver or better 37 %; 0.75 gets gold 29 %. Best of day: 0.6 has 1 gold + 4 silver in 8 days, 0.75 has 3 gold in 8. My weak career: RUSH 3 gold of 8 days, against TA 0/12, RACE 2/13, ELIM 0/7. Typical career: RUSH 3 gold of 4 (unchanged). RUSH days still give gold to the weakest player and stay far outside the other weekdays' rates (fixer disclosed this)."
+  },
+  {
+   "id": "R2-RENDER-01",
+   "area": "render",
+   "title": "The near-camera fade turns nearby cars into big neon translucent slabs in about a third of race frames, and split-screen gets no fade at all",
+   "severity": "major",
+   "files": [
+    "src/render/cameras.js",
+    "src/render/renderer.js"
+   ],
+   "originalRepro": "python3 tools/shot.py 'index.html?shot=1&nosw=1&track=T7&t=18.7&cam=far&q=high' --wait-ready (also cam=chase) at 390x844. Versus: /tmp/vlr3/s13_versus.py (s13-landscape.png).",
+   "expected": "A car near the chase or far camera stays solid unless it actually hides the player's car, and a faded car is a faint ghost. In versus, each view fades a rival right behind its own player.",
+   "fixAttempt": "Reproduced first: T7 t=18.7 far showed a next-lane car as a flat LOD1 neon slab. The fade is now based on screen overlap and decided per view (split-screen included). cameras.js: CAM_FADE {ON 0.3, OFF 0.15, DEPTH 1, GAIN 0.14}, CAR_BOX, carScreenBox, nearCameraFade(ownBox, otherBox, wasOn) (a car fades only if it is at least 1 m nearer the camera and covers at least 30 % of the view car's projected box), carLocalBox, createViewFades -> decide() runs on the final cameras, apply(vi) runs before each view's passes. cars.js: the hologram has separate layers (setCamFade / camFade, setHoloFlash, setGhost / setHolo gain). A racing car's hologram is its own LOD0 body (TA ghosts stay LOD1). renderer.js wiring; roadUniforms.js reads c.viewFade; fx/reslot.js uses setHoloFlash; fx.js comment. tools/preview/track.html + debug.js: new follow=<m> flag. The r1 test in tests/render/review-r1.test.mjs was moved to the new API with the same intent.",
+   "verifierEvidence": "The exact repro passes: T7 t=18.7, far and chase, 390x844. The next-lane car #5 (dario, box cover 0.00) now stays solid. The broader bug is still there. I measured each car's real occlusion as the convex hull of its projected box (probe /tmp/vrv2/hsweep.js) over 362 chase/far frames on T1/T2/T3/T7/T8/T10/T11. Result: 18 faded car-frames (T1 6, T2 4, T7 2, T11 6). Every one of them was a car in another lane covering only 0.00-0.17 of the player car's hull (16 of 18 at 0.05 or less). No sampled car ever hid 30 % or more of the player. The fade fires because the screen-aligned box of a car turned in a corner is much bigger than the car (box cover 0.25-0.60). Screenshots: /tmp/vrv2/f_T1_5.6_chase_390x844.png (lux: hull 0.01, box 0.46, a large teal hologram at lower right that does not touch the player), f_T11_22.5_chase (hull 0.02), f_T2_21.2_chase (hull 0.09, box 0.55, a big red translucent car in the lower centre). The opposite case also fails: in split view (preview T2 s=120, follow 4.2 m, so P2 is bumper-to-bumper behind P1), P2 covers 0.23-0.26 of P1 and stays solid in both orientations (split_T2_4.2_*.png). In the real versus app (bots) the two cars never ran nose to tail, so nothing was faded there. What did improve: the hologram is now the LOD0 body with its car shape instead of a flat LOD1 slab, the re-slot ghost keeps its shape (rs_T1_6_a_reslot.png), false fades fell to about 5 % of frames, and the per-view logic works mechanically (unit tests pass)."
+  },
+  {
+   "id": "R2-RENDER-02",
+   "area": "render",
+   "title": "The deslot camera loses the car behind the track's own barrier or deck, or leaves it a speck",
+   "severity": "major",
+   "files": [
+    "src/render/cameras.js"
+   ],
+   "originalRepro": "/tmp/vr2v/deslot2.sh T8 46 and /tmp/vr2v/deslot2.sh T6 15 (?shot=1&track=T8&t=46&cam=chase&q=high, flat out with boost until the deslot, 20 fps with probes)",
+   "expected": "04 \u00a79.4: the deslot shot shows the car flipping and tumbling, large enough to read.",
+   "fixAttempt": "cameras.js deslot branch (DESLOT_CAM FOLLOW 26, CLEAR 4, LIFTS [0,4,9,15], FRAME 16 / FRAME_WIDE 20, FOV_MIN 9, SKIP 0.6). The 04 camera spot is pulled to within 26 m of the flying car. Every frame, 8 candidate positions (side of the deck x lift) are sight-tested and the camera eases to the first clear one. FOV now comes from distance. sightClear gained dense samples over the last 8 m, because a thin deck edge beside the car fell between the old samples. The fx.test deslot test was updated to the follow rule.",
+   "verifierEvidence": "Exact /tmp/vr2v/deslot2.sh T8 46, copied to /tmp/vrv2. +0.3 s: the car flips in view. +0.8 s (48.83): the car is mostly behind the deck and barrier edge, only a sliver of about 35 px. +1.1 s: visible at about 22 % of the width. Played at 20 fps every 0.1 s (deslotseq.sh), the car is fully hidden at +0.5 and +0.6 s (48.53, 48.63) and only a sliver at +0.7 s, in portrait and in landscape (dsq_T8_*_grid.png). T6 15 exact: the +1.1 s shot (17.63) shows no car at all. The fixer's own /tmp/rr2/ds_T6_15_after_c.png shows no car either. Sight probe (sightprobe.js) on T6: from 17.43 s until the re-slot at 17.93 s, the director's own sightClear(camera to car) is false, yet the candidate stays 0 with oLat/oUp 0. The camera never moves, so the car stays hidden behind the deck for the last ~0.5 s of the tumble (dsr_T6_grid.png). The unit test only checks the director against its own sightClear model."
+  },
+  {
+   "id": "R2-RENDER-04",
+   "area": "render",
+   "title": "Some trackside cuts film the track from below, or past its own supports and props",
+   "severity": "minor",
+   "files": [
+    "src/render/cameras.js"
+   ],
+   "originalRepro": "/tmp/vr2v/track.sh T3 390x844 p step 6 (t 14.72); /tmp/vr2v/tsweep.sh T10 cut 8 (t 25.4); /tmp/vr2v/track.sh T9 844x390 l step 6",
+   "expected": "Every trackside cut (title attract, results parade) shows the car's body clearly.",
+   "fixAttempt": "New src/render/camSight.js (split out of cameras.js to stay under 900 lines, re-exported by it). Changes: sightClear with skipEnd/barrier and dense end samples; siteSpot; siteSeesCar rejects a camera below the car's deck, needs clear mid-body and wheel-height lines, and rejects frameClutter (support columns, chevron boards and signs, props; CLUTTER ONE 0.2 / ALL 0.35). buildTracksideCameras adds a twin site across the track for corners whose views are cluttered. placeCrane is a last resort when no site can film the car (retried at most every 0.5 s). trackFurniture.js support entries carry `cols`; fx.js passes supports and signs to the director. Finding: the T9 'support prisms' are really the backs of the corner chevron boards seen edge-on (raycast hits 11-19 m from the camera).",
+   "verifierEvidence": "The named repros pass: T3 390x844 step 6 (t 14.72) gives a crane shot of both cars on the deck; T9 844x390 step 6 (t 35.77) shows the car clearly with the boards behind it. T10 cut 8 is clean only at 20 fps or more. The exact original harness (tsweep.sh at 5 fps) still frames cut 8 with the car half out of frame at the left edge (ts_T10_p_8.png). The fixer blames the 50 ms dt clamp. Nearby cut 7 (t=22.8) fails at both 5 and 20 fps (ts_T10_p_7.png, ts20_T10_p_7.png, tsp_T10_b.png). The director picks site 16, a new 'alt' twin corner site, 205 m away with FOV 12\u00b0. The camera is 6.7 m up and the car's deck is at 4.9 m, so only the two cars' roofs peek over a black deck side, with support columns in the foreground. That is the original failure mode. siteSeesCar says true for this spot (mid and wheel lines both report clear), so its sight model misses the occluder at that range. In the reviewer's original sweep (/tmp/vr2v/ts_T10_p_7.png) this cut was a clean view. Also, the lap metric 1102 to 206 is judged by the new siteSeesCar itself, so it does not count as independent evidence."
+  },
+  {
+   "id": "R2-RENDER-06",
+   "area": "render",
+   "title": "The chequered line under boost becomes a stippled, colour-fringed white band",
+   "severity": "polish",
+   "files": [
+    "src/render/shaders/post.js"
+   ],
+   "originalRepro": "/tmp/vr2v/track.sh T9 390x844 p step 4 (t 30.87); also T2 and T11 step 4",
+   "expected": "The finish line stays crisp, or blurs smoothly.",
+   "fixAttempt": "shaders/post.js: 6 radial taps jittered by half a tap spacing (was 4 taps jittered by a full spacing). The radial blur and the chromatic fringe fade out over the bottom 30 % of each view. Far and Overhead are unchanged (fx share 0.5 / 0).",
+   "verifierEvidence": "T9 portrait exact (track.sh steps 1-4, boost at t 30.87): improved. The bottom chequer rows are crisp; the upper rows blur more smoothly with a faint leftover dither (T9_p_4boost_crop.png against /tmp/rr2/T9_p_before_4boost). But T2 step 4, which the repro also names: the chequered line sits 19-35 % up from the bottom of the view, mostly outside the 30 % fade (nearK 0.85-1.0). It still shows screen-door stipple in the dark squares, red fringe lines on every row and a purple fringe at the bottom edge. A side-by-side zoom with the r2 reviewer's /tmp/vr2v/T2_p_4boost.png is nearly identical (/tmp/vrv2/T2_boost_cmp.png). T11's chequer sits at the very bottom and is crisp."
+  },
+  {
+   "id": "R2-APP-13",
+   "area": "app",
+   "title": "The 'Show frame rate' box overlaps the lane buttons in a race and the Garage tile on the hub",
+   "severity": "polish",
+   "files": [
+    "index.html"
+   ],
+   "originalRepro": "Settings -> Show frame rate on -> start a race in portrait; look at the hub",
+   "expected": "The readout sits clear of the controls.",
+   "fixAttempt": "In index.html, #fps moved to the right edge at min(196px, 45%) down, inside the safe area, and shows only while html.vl-live is set (main.js toggles it from the loop). In portrait that is under LAP/BEST and the corner sign, above the car; in landscape it is above the touch buttons of either hand. It is hidden on the menus, which scroll under the whole screen and are drawn at 30 fps by design.",
+   "verifierEvidence": "The original repro passes: the readout is hidden on the hub and no longer covers the lane buttons or Garage tile, and landscape (844x390) is clear in every mode, versus included. But my overlap probe (the fixer's OVER script, /tmp/v2app/b4.py) at 390x844 found the new spot, (193,196) 191x19, overlapping the right-edge HUD chip text in three modes. Ghost challenge: 'BEAT' / '18.377' by 3-4 px. Daily: 'DAILY' / 'Cathode'. Ranked: 'PLACEMENT 1 / 5' / '+47' (oy 3-4 px). Screenshots b4-13-ranked-390.png and b4-13-ghost-390.png (looked at) show the fps box covering the top of those chip labels. The fixer's probe checked only a career race, so the fix trades one overlap for another in portrait."
+  }
+ ],
+ "regressions": [
+  "Not a test failure: on T6 (4 lanes), traffic can briefly break R1-CORE-01's 30 m wall rule (minimum 26.5 m, at most 0.64 s, 0.1-0.27 % of the time). The lane change is checked when armed but not when it starts in the next zone.",
+  "R1-META-02 follow-on: medal shown in the race and on the results lap list disagrees with the medal paid. Only meta compares in whole milliseconds; src/ui/hud/timing.js medalOf (HUD panel and the 'X MEDAL' banner), src/ui/screens/results.js:209 (lap badges) and src/core/sim/result.js medalsFor still compare raw laps. Repro: Daily TA 2026-12-21, REF lap 18.96036807 against gold 18.96. Commit tier 3 (gold), but HUD, lap badge and core result.medal show silver (2). Script: /tmp/vlv/dailyui.mjs.",
+  "R1-APP-05 (src/app/boot.js): on a slow or stalled cold first visit, where a file is still arriving and nothing finishes for 4 s after the 15 s mark, the guard shows 'Voltline could not start'. When main.js then starts, nothing hides that box, so it covers a working game until the player reloads. Reproduced with a server that trickles lib/three.core.js over 24 s: #fatal at 15.8 s, game ready underneath at 24.0 s, box still on top (/tmp/vfy-app/s05c_trickle.py, /tmp/vfy-app/shots/05c-trickle-end.png).",
+  "Nit, R1-APP-09: the new Daily results caption is cut off in the 390 px portrait header for Overtake Rush days ('DAILY \u00b7 THU 1 JAN \u00b7 OVERTAKE RU\u2026'; 266 px of text in a 252 px box). On ~360 px phones Time Attack, Elimination and Edge Run would likely be cut too (estimated from measured text widths).",
+  "Nit, R1-APP-04: the 'Update downloaded' toast can appear during a live race (an update found while racing) and covers the top HUD and part of the pause button for a few seconds (/tmp/vfy-app/shots/04-toast-race.png).",
+  "R1-UI-17 side effect: input.pulse() calls navigator.vibrate without checking user activation (navigator.userActivation.hasBeenActive). tools/preview/hud.html (real createInput, bot-driven human car) now logs 'Blocked call to navigator.vibrate because user hasn't tapped on the frame...' on every boost, so tools/shot.py exited 1 on all five HUD preview runs (ELIM T2, landscape, until=last, final lap, RACE T9). Scripted debug races started without a tap would do the same. Players always tap or press a key first, so they are not affected.",
+  "R1-UI-12 side effect (minor UX): after picking a lower swatch, g.reveal('.vm-pick') scrolls the panel up so far that the tapped swatch leaves the view (portrait scrollTop 260 -> 72, swatch moves to y 849-923 below the 844 bottom; landscape 260 -> 61, swatch below the 390 bottom). Browsing rows 4 and below now means scrolling back down after every pick. A sticky pick card, the issue's other suggestion, would avoid this.",
+  "Pre-existing, not caused by this round (same widget as R1-UI-04): in ELIM, when the player is last, the gap chip label 'LAST' at 14 u overflows the 96 u chip (scrollWidth 32 > clientWidth 29) and reads 'LA... 0.10 S' / 'TO SAFETY' (hud.html?mode=ELIM&track=T2&until=last, dpr 2).",
+  "Balance side effect of R2-META-02 (Sable lowered): L4B for the typical league-4 player (0.84) is now 69 % in balance-table.md, above the 30-50 % rival band (was 31 %). In my typical career Sable won 5/5, beaten on the first attempt, so the rival is now easier than league 4's regular events (fixer disclosed).",
+  "Balance side effect of the level-6 rule (R2-META-02/03): L4E7 / L4E8 typical win moved from about 50 % to 81 % in the table. My 24-seed rerun of L4E8 (Skitter 6 at 0.84) gave 20/24 = 83 %, above the 45-75 % band for regular events (fixer disclosed).",
+  "The R2-RENDER-04 fix regressed a T10 trackside cut. Re-running the reviewer's exact /tmp/vr2v/tsweep.sh T10 (5 fps), and also at 20 fps: cut 7 at t=22.8 was a clean view of the cars on a curved deck (/tmp/vr2v/ts_T10_p_7.png). It now uses the new alt twin site 16, 205 m away with FOV 12\u00b0, and shows only car roofs over a black deck side with support columns in front (/tmp/vrv2/ts_T10_p_7.png, ts20_T10_p_7.png). siteSeesCar rates this spot as seeing the car.",
+  "R2-APP-13 (polish): with Show frame rate on in portrait 390x844, the moved #fps box at (193,196) 191x19 covers the top 3-4 px of the right-edge HUD chip in ghost challenge ('BEAT 18.377'), Daily ('DAILY Cathode') and ranked ('PLACEMENT 1 / 5 +47') races. Landscape is clear.",
+  "R2-APP-02 / R2-APP-01 interaction (minor, edge case): canStep() now refuses to step while the WebGL context is lost, and pauseLiveRace skips a finished race. So a context loss inside the 2 s finish hold freezes the hold: no pause sheet and no results until the context is restored or the player presses Back/Escape/pause. The result is already committed and the results screen is DOM-only, yet the player sits on a frozen HUD over a black canvas. Measured: time stuck at 57.892 s for 3 s, then Escape showed the results."
+ ]
+}

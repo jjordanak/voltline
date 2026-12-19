@@ -1,0 +1,394 @@
+<!doctype html>
+<!-- Standalone harness for the race HUD (src/ui/hud) and the input module (src/ui/input.js).
+     A REAL race from src/core runs behind the HUD: AI drivers from src/core/ai on every car, and on the human
+     car(s) either an AI stand-in, a flat-out "hold" script or the real input module.
+
+     hud.html?mode=RACE&track=T2&t=20
+       mode     RACE | TA | ELIM | DUEL | EDGE | RUSH | VERSUS                          default RACE
+       track    track id (lamp_loop) or slot (T1 … T11)                               default T2
+       t        race time in seconds to fast-forward to (negative = countdown)        default 20
+       until    stop at the first event of this type for the player instead of at t (laneDenied, overtake,
+                deslot, finalLap, finish, eliminated, lap, boostFire, laneArmed, edgeCorner …), or one of the
+                states  lift | ready | last | edge | over | armed | passed          (t is then the time limit)
+       after    seconds to keep running after `until` matched                         default 0.12
+       human    bot (AI stand-in, default) | hold (throttle held flat out: shows LIFT, the over-limit state and
+                deslots) | slow (lifts everywhere: gets passed)
+       bg       bright (default: a harsh fake bloom scene, to judge readability) | dark | grid
+       render=1 draw the real 3D scene under the HUD (src/render; slow under SwiftShader)
+       buttons=1 lefty=1 steady=1 contrast=1   settings        theme=0   do not load styles/theme.css (fallbacks only)
+       ghost=1  feed a ghost delta (Time Attack)                chip=1    show a ranked chip
+       vs=near  versus HUD along each player's near edge (default far, next to the divider)
+       press    edge inputs injected on the first human at sim times: press=left@6.0,left@6.1,boost@9,right@12
+       live=1   after the fast-forward keep racing in real time with the REAL input module on the human car(s)
+       laps= seed= slot=<grid slot of the player> skill=<AI stand-in skill, default 0.8>
+       orient   portrait (390×844) | landscape (844×390) | <W>x<H>: a stage of that size in the top-left corner of
+                the window. Without it the stage fills the viewport (tools/shot.py --size 390x844 | 844x390).
+     The split layout follows the stage: two humans (mode=VERSUS) in a tall stage = top half rotated 180°.
+     Sets window.__vl.ready when the picture is final; window.__vl.hudStats has the DOM write counts. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voltline — HUD preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070D; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  #c, #bg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  /* A deliberately hostile background: saturated neon bands with white-hot cores and bloom, on the horizon
+     and behind the instrument cluster. */
+  #bg.bright {
+    background:
+      radial-gradient(ellipse 60% 22% at 50% 30%, rgba(255, 255, 255, 0.95), rgba(255, 61, 174, 0.75) 40%, rgba(255, 61, 174, 0) 75%),
+      radial-gradient(ellipse 40% 16% at 12% 12%, #ffffff, rgba(45, 226, 255, 0.85) 45%, rgba(45, 226, 255, 0) 80%),
+      radial-gradient(ellipse 45% 18% at 88% 16%, #ffffff, rgba(217, 255, 58, 0.8) 45%, rgba(217, 255, 58, 0) 80%),
+      radial-gradient(ellipse 50% 30% at 50% 78%, rgba(255, 170, 31, 0.9), rgba(255, 66, 88, 0.5) 50%, rgba(5, 7, 13, 0) 80%),
+      repeating-linear-gradient(100deg, #1b0b3a 0 34px, #ff3dae 34px 40px, #fff 40px 43px, #2de2ff 43px 49px, #0a0e1a 49px 90px);
+  }
+  #bg.grid { background: repeating-linear-gradient(0deg, #101832 0 1px, transparent 1px 40px), repeating-linear-gradient(90deg, #101832 0 1px, transparent 1px 40px), #05070D; }
+  #bg.dark { background: #05070D; }
+  #err { position: fixed; left: 8px; bottom: 8px; right: 8px; z-index: 99; color: #FF4258; font: 12px/1.4 monospace; white-space: pre-wrap; pointer-events: none; }
+</style>
+<script>
+  if (new URLSearchParams(location.search).get('theme') !== '0') {
+    document.write('<link rel="stylesheet" href="../../styles/theme.css">');
+  }
+</script>
+<link rel="stylesheet" href="../../styles/hud.css">
+<script type="importmap">{ "imports": { "three": "../../lib/three.module.js", "three/addons/": "../../lib/addons/" } }</script>
+</head>
+<body>
+<div id="stage">
+  <div id="bg"></div>
+  <canvas id="c" hidden></canvas>
+  <div id="hud"></div>
+</div>
+<div id="err"></div>
+<script type="module">
+import * as core from '../../src/core/index.js';
+import { getTrack, resolveSlot, LAYOUTS } from '../../src/core/track/index.js';
+import { driversForRace, getDriver } from '../../src/core/ai/index.js';
+import { createHud } from '../../src/ui/hud/hud.js';
+import { createInput, layoutFor } from '../../src/ui/input.js';
+import { createCornerCue } from '../../src/ui/hud/cues.js';
+
+const q = new URLSearchParams(location.search);
+const flag = (k, d) => (q.has(k) ? q.get(k) : d);
+const num = (k, d) => (q.has(k) && q.get(k) !== '' && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+const errBox = document.getElementById('err');
+const fail = (e) => { errBox.textContent = String(e && e.stack ? e.stack : e); console.error(e); };
+window.addEventListener('error', (e) => fail(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+
+const MODE = String(flag('mode', 'RACE')).toUpperCase();
+const T_END = num('t', 20);
+const UNTIL = flag('until', '');
+const AFTER = num('after', 0.12);
+const HUMAN = flag('human', 'bot');
+const SEED = num('seed', 20261211);
+const AI_IDS = ['jun', 'mika', 'roxy', 'tomas', 'ines', 'wren', 'dario', 'lux'];
+const STATS = { accel: 24.0, vTop: 46.0, grip: 24.0, brake: 26.0, stabMax: 1.0, stabRec: 0.5, boostDur: 1.2 };
+
+function loadTrack() {
+  const key = String(flag('track', 'T2'));
+  if (LAYOUTS[key]) return getTrack(key);
+  const slot = resolveSlot(key.toUpperCase());
+  return getTrack(slot.trackId, { reverse: slot.reverse, mirror: slot.mirror });
+}
+
+function buildConfig(track) {
+  const car = (id, driver, gridSlot, skill) => ({
+    id, driver, gridSlot, carId: 'nib',
+    stats: core.makeStats({ ...STATS }),
+    ai: { skill: skill === undefined ? 0.7 : skill },
+  });
+  const ai = (k, slot, skill) => car(AI_IDS[k], `ai:${AI_IDS[k]}`, slot, skill);
+  const base = { track, seed: SEED, meta: { context: 'preview' } };
+  const laps = num('laps', 0);
+  const pSlot = num('slot', -1);
+  switch (MODE) {
+    case 'TA': {
+      const est = core.estimateLap(track, core.makeStats({ ...STATS }), core.bestLaneOf(track, core.makeStats({})));
+      const r2 = (x) => Math.round(x * 100) / 100;
+      const medals = { bronze: r2(est * 1.09), silver: r2(est * 1.04), gold: r2(est * 1.005), volt: r2(est * 0.97) };
+      return { ...base, mode: 'TA', laps: laps || 3, cars: [car('you', 'human:0', 0)], medals };
+    }
+    case 'EDGE':
+      return { ...base, mode: 'EDGE', duration: num('duration', 60), cars: [car('you', 'human:0', 0)] };
+    case 'RUSH':
+      return { ...base, mode: 'RUSH', duration: num('duration', 75), cars: [car('you', 'human:0', 0)], traffic: { stats: core.makeStats({ ...STATS }), count: 5 } };
+    case 'DUEL':
+      return { ...base, mode: 'DUEL', laps: laps || 3, cars: [car('you', 'human:0', 0), ai(0, 1, 0.78)] };
+    case 'ELIM': {
+      const me = pSlot >= 0 ? pSlot : 5;
+      const cars = [];
+      let k = 0;
+      for (let s = 0; s < 6; s++) cars.push(s === me ? car('you', 'human:0', s) : ai(k++, s, 0.62 + 0.05 * ((s * 3) % 5)));
+      return { ...base, mode: 'ELIM', cars };
+    }
+    case 'VERSUS':
+      return { ...base, mode: 'VERSUS', laps: laps || 3, cars: [car('p1', 'human:0', 0), car('p2', 'human:1', 1), ai(0, 2, 0.74), ai(1, 3, 0.7)] };
+    default: {
+      const me = pSlot >= 0 ? pSlot : 3;
+      const cars = [];
+      let k = 0;
+      for (let s = 0; s < 6; s++) cars.push(s === me ? car('you', 'human:0', s) : ai(k++, s, 0.6 + 0.045 * ((s * 3) % 5)));
+      return { ...base, mode: 'RACE', laps: laps || 3, cars };
+    }
+  }
+}
+
+// A flat-out or a timid script for the human car, built from the reference braking curve.
+function scripted(track, stats, kind) {
+  const out = { throttle: false, lane: 0, boost: false };
+  const prof = [];
+  for (let l = 0; l < track.lanes; l++) prof.push(core.referenceProfile(track, stats, l, { rho: kind === 'slow' ? 0.6 : 0.96 }).vT);
+  return {
+    update(snap, i) {
+      const c = snap.cars[i];
+      out.lane = 0;
+      out.boost = false;
+      if (kind === 'hold') out.throttle = true;
+      else out.throttle = c.v < 0.8 * core.tableAt(track, prof[c.lane], c.s + 0.1 * c.v + 1);
+      return out;
+    },
+  };
+}
+
+async function main() {
+  const stage = document.getElementById('stage');
+  const orient = String(flag('orient', ''));
+  if (orient) {
+    const m = /^(\d+)x(\d+)$/.exec(orient);
+    const size = m ? [Number(m[1]), Number(m[2])] : orient.startsWith('l') ? [844, 390] : [390, 844];
+    stage.style.cssText = `position: fixed; left: 0; top: 0; right: auto; bottom: auto; width: ${size[0]}px; height: ${size[1]}px; outline: 1px solid #2B3760; overflow: hidden;`;
+  }
+  const bg = document.getElementById('bg');
+  const canvas = document.getElementById('c');
+  const hudRoot = document.getElementById('hud');
+  bg.className = flag('bg', 'bright');
+  const track = loadTrack();
+  const config = buildConfig(track);
+  const race = core.createRace(config);
+  const humanIdx = config.cars.map((c, i) => (c.driver.indexOf('human') === 0 ? i : -1)).filter((i) => i >= 0);
+  const bots = driversForRace(race, {
+    human: (i) => (HUMAN === 'bot' ? { kind: 'ai', driverId: 'mika', skill: num('skill', 0.8) + 0.03 * humanIdx.indexOf(i) } : null),
+  });
+  const scripts = humanIdx.map((i) => (HUMAN === 'bot' ? null : scripted(track, race.stats[i], HUMAN)));
+
+  const settings = {
+    touchButtons: flag('buttons', '0') === '1', leftHanded: flag('lefty', '0') === '1',
+    reduceFlash: flag('steady', '0') === '1', highContrast: flag('contrast', '0') === '1',
+  };
+  let paused = false;
+  const input = createInput({
+    surface: hudRoot, players: humanIdx.length, buttons: settings.touchButtons, leftHanded: settings.leftHanded,
+    onPause: () => { paused = !paused; hud.banner({ text: paused ? 'Paused' : 'Go', duration: 0.8 }); },
+    onRestart: () => location.reload(),
+  });
+  const hud = createHud(hudRoot);
+  const cars = race.carIds.map((id, i) => {
+    const cfg = config.cars[i];
+    const d = cfg ? getDriver(cfg.driver) : null;
+    return { id, name: d ? d.name : undefined, color: d ? `hsl(${d.hue} 100% 62%)` : undefined, rival: MODE === 'DUEL' && !!d };
+  });
+  hud.show({
+    race, cars, medals: config.medals, pb: num('pb', 0), input, settings, series: [2, 1],
+    versusHud: flag('vs', 'far'), onPause: () => { paused = !paused; },
+    chip: flag('chip', '0') === '1' ? { label: 'Surge II', value: 'P3 +9', tone: '' } : undefined,
+  });
+
+  // Optional 3D scene under the HUD.
+  let renderer = null;
+  let views = null;
+  if (flag('render', '0') === '1') {
+    canvas.hidden = false;
+    bg.hidden = true;
+    const { createRenderer } = await import('../../src/render/renderer.js');
+    renderer = createRenderer(canvas, { quality: flag('q', 'low') });
+    const lay = hud.layout();
+    views = lay.views.map((v) => ({ carId: race.carIds[v.car], camera: flag('cam', 'chase'), rect: lay.split ? { x: v.x, y: v.y, w: v.w, h: v.h } : undefined, rotate180: v.rotate180 }));
+    const GLOWS = ['#D9FF3A', '#FF3DAE', '#2DE2FF', '#FFAA1F', '#9B6CFF', '#3DFF9A', '#FF6A3D', '#CBD5E6'];
+    const CAR_IDS = ['nib', 'filament', 'glint', 'arclight', 'nullpoint', 'thimble', 'ratchet', 'skitter'];
+    await renderer.loadRace({
+      track, venueId: track.venue, seed: SEED, views,
+      cars: race.carIds.slice(0, 8).map((id, i) => ({ id, carId: CAR_IDS[i % CAR_IDS.length], glow: GLOWS[i % GLOWS.length], number: i + 1, vTop: STATS.vTop })),
+    });
+  }
+
+  // ---- fast-forward: 2 sim ticks per HUD frame, like a 60 fps game ----
+  const me = humanIdx[0];
+  const myId = race.carIds[me];
+  const cue = createCornerCue(track, race.stats[me]);
+  const ghost = flag('ghost', '0') === '1';
+  const log = {};
+  let pending = [];
+  let renderEvents = [];
+  let prev = race.snapshot();
+  let cur = prev;
+  let hit = -1;
+  let ticks = 0;
+
+  function matchState(snap) {
+    const c = snap.cars[me];
+    switch (UNTIL) {
+      case 'lift': return snap.state === 'RUNNING' && cue.update(c).brake === 2;
+      case 'ready': return snap.state === 'RUNNING' && cue.update(c).brake === 1;
+      case 'last': return !!snap.elim && snap.state === 'RUNNING' && snap.time > 6 && c.pos === snap.elim.alive && c.mode === 'RACING';
+      case 'edge': return c.rho >= 0.9 && c.rho <= 1.0;
+      case 'over': return c.rho > 1.04 && c.stab < 0.75;
+      case 'armed': return c.lc.state === 'ARMED' && snap.state === 'RUNNING';
+      default: return false;
+    }
+  }
+
+  function extraFor(snap) {
+    if (!ghost) return undefined;
+    const c = snap.cars[me];
+    const d = c.lapsDone >= 1 && !c.finished ? 0.4 * (((snap.time * 0.11) % 2) - 1) - 0.12 : null;
+    return { ghost: { delta: d, label: 'Jun Okabe', cars: d === null ? [] : [{ s: c.s + 14 + d * -30, d: 0 }] } };
+  }
+
+  const presses = String(flag('press', '')).split(',').filter(Boolean).map((p) => {
+    const [kind, at] = p.split('@');
+    return { kind, at: Number(at), done: false };
+  });
+  const forced = { throttle: false, lane: 0, boost: false };
+
+  function stepOnce(useInput) {
+    const snap = race.snapshot();
+    const inputs = bots.inputs(snap);
+    input.setRaceState(snap.state);
+    for (let k = 0; k < humanIdx.length; k++) {
+      const i = humanIdx[k];
+      if (useInput) inputs[i] = input.sample(k);
+      else if (scripts[k]) inputs[i] = scripts[k].update(snap, i);
+      if (k === 0 && !useInput) {
+        for (const p of presses) {
+          if (p.done || snap.time < p.at) continue;
+          p.done = true;
+          const src = inputs[i] || forced;
+          forced.throttle = src.throttle;
+          forced.lane = p.kind === 'left' ? -1 : p.kind === 'right' ? 1 : 0;
+          forced.boost = p.kind === 'boost';
+          inputs[i] = forced;
+          break;
+        }
+      }
+    }
+    race.step(inputs);
+    ticks++;
+    prev = cur;
+    cur = race.snapshot();
+    for (const e of race.drainEvents()) {
+      pending.push(e);
+      renderEvents.push(e);
+      log[e.type] = (log[e.type] || 0) + 1;
+      if (hit < 0 && UNTIL && e.type === UNTIL && (e.ci === me || e.by === myId || (e.ci === undefined && e.by === undefined))) hit = cur.time;
+      if (hit < 0 && UNTIL === 'passed' && e.type === 'overtake' && e.of === myId) hit = cur.time;
+    }
+    if (hit < 0 && UNTIL && matchState(cur)) hit = cur.time;
+  }
+
+  const limitT = UNTIL ? (q.has('t') ? T_END : 240) : T_END;
+  const doneFF = () => cur.time >= limitT || (hit >= 0 && cur.time >= hit + AFTER) || ticks > 120 * 900;
+  const t0 = performance.now();
+  let frames = 0;
+  while (!doneFF()) {
+    stepOnce(false);
+    if (ticks % 2 === 0 || doneFF()) {
+      hud.update(cur, pending, extraFor(cur));
+      pending = [];
+      frames++;
+      // Let the renderer's springs and effects see the last 1.5 s at 10 Hz.
+      if (renderer && ticks % 12 === 0 && cur.time > limitT - 1.5 && !UNTIL) {
+        renderer.frame({ prev, cur, alpha: 1, realDt: 0.1, events: renderEvents, views });
+        renderEvents = [];
+      }
+    }
+    if (ticks % 2400 === 0) await new Promise((r) => setTimeout(r, 0));
+  }
+  const ffMs = performance.now() - t0;
+  if (renderer) {
+    for (let i = 0; i < 4; i++) {
+      renderer.frame({ prev, cur, alpha: 1, realDt: i === 0 ? 0.5 : 1 / 60, events: renderEvents, views });
+      renderEvents = [];
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+  }
+  const s = hud.stats;
+  const meCar = cur.cars[me];
+  const vl = window.__vl = window.__vl || {};
+  vl.race = race;
+  vl.hud = hud;
+  vl.input = input;
+  vl.hudStats = {
+    mode: MODE, track: track.id, time: Math.round(cur.time * 100) / 100, state: cur.state, hit: hit >= 0 ? Math.round(hit * 100) / 100 : null,
+    frames: s.frames, writes: s.writes, writesPerFrame: Math.round((s.writes / Math.max(1, s.frames)) * 100) / 100, maxWrites: s.maxWrites,
+    ffMs: Math.round(ffMs), msPerHudFrame: Math.round((ffMs / Math.max(1, frames)) * 1000) / 1000,
+    me: { pos: meCar.pos, lap: meCar.lapsDone, mode: meCar.mode, rho: Math.round(meCar.rho * 100) / 100, stab: Math.round(meCar.stab * 100) / 100, cu: Math.round(meCar.cu) },
+    events: log, layout: hud.layout().split || 'single',
+  };
+
+  // Mutations per frame as the browser sees them (independent of the HUD's own counter).
+  vl.measure = async (n = 120) => {
+    let muts = 0;
+    let kids = 0;
+    const mo = new MutationObserver((list) => {
+      muts += list.length;
+      for (const m of list) if (m.type === 'childList') kids++;
+    });
+    mo.observe(hudRoot, { subtree: true, childList: true, attributes: true, characterData: true });
+    const w0 = hud.stats.writes;
+    let hudMs = 0;
+    for (let i = 0; i < n; i++) {
+      stepOnce(false);
+      stepOnce(false);
+      const t = performance.now();
+      hud.update(cur, pending, extraFor(cur));
+      hudMs += performance.now() - t;
+      pending = [];
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    for (const m of mo.takeRecords()) { muts++; if (m.type === 'childList') kids++; }
+    mo.disconnect();
+    return { frames: n, mutations: muts, mutationsPerFrame: Math.round((muts / n) * 100) / 100, hudWritesPerFrame: Math.round(((hud.stats.writes - w0) / n) * 100) / 100, childListChanges: kids,
+      hudUpdateMs: Math.round((hudMs / n) * 1000) / 1000 };
+  };
+
+  // Let one-shot CSS animations and transitions settle so that the same inputs give the same picture.
+  await new Promise((r) => setTimeout(r, num('settle', 450)));
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  vl.ready = true;
+
+  // ---- live mode: real time, real input ----
+  if (flag('live', '0') === '1') {
+    let last = performance.now();
+    let acc = 0;
+    const loop = (now) => {
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      if (!paused) {
+        acc += dt;
+        let n = 0;
+        while (acc >= core.DT && n < core.MAX_STEPS_PER_FRAME) {
+          stepOnce(true);
+          acc -= core.DT;
+          n++;
+        }
+        hud.update(cur, pending, extraFor(cur));
+        pending = [];
+        if (renderer) {
+          renderer.frame({ prev, cur, alpha: Math.min(1, acc / core.DT), realDt: dt, events: renderEvents, views });
+          renderEvents = [];
+        }
+      }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+
+main().catch(fail);
+</script>
+</body>
+</html>

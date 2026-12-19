@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Standalone harness for the garage showroom (src/render/showroom.js through renderer.showroom / showroomFrame).
+
+     showroom.html?car=<id>&paint=&paint2=&finish=&livery=&glow=
+       focus=motor|tires|magnet|brakes|cap|chassis|paint   camera preset of 04 §9.9 (eased in over 0.5 s)
+       az=<deg>&el=<deg>&dist=<m>                          pin the camera (stills)
+       t=<s>            seconds of showroom time to run before the still (idle orbit, preset ease, reveal)   default 1
+       reveal=1         the 2 s reveal orbit                 silhouette=1   a locked car
+       race=<slot>      load a race on that track first and draw it once (the showroom must not need or disturb it)
+       drag=<dx>,<dy>   apply one drag of that many CSS px before the still
+       rect=x,y,w,h     free area in CSS px to centre the car in (default: the framing of 04 §9.9)
+       q=low|med|high
+     window.__vl: ready, info, room (state of the showroom), show(look), frames(n, dt, drag) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voltline — showroom preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070D; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #err { position: fixed; left: 8px; top: 8px; right: 8px; color: #FF4258; font: 12px/1.4 monospace; white-space: pre-wrap; }
+</style>
+<script type="importmap">{ "imports": { "three": "../../lib/three.module.js", "three/addons/": "../../lib/addons/" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="err"></div>
+<script type="module">
+import { createRenderer } from '../../src/render/renderer.js';
+import { installDebug } from '../../src/render/debug.js';
+import { registerVenues } from '../../src/render/venues/index.js';
+import { registerFx } from '../../src/render/fx.js';
+import { getTrack, resolveSlot } from '../../src/core/track/index.js';
+import * as core from '../../src/core/index.js';
+
+const q = new URLSearchParams(location.search);
+const num = (k, d) => (q.has(k) && q.get(k) !== '' && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : d);
+const errBox = document.getElementById('err');
+const fail = (e) => {
+  errBox.textContent = String(e && e.stack ? e.stack : e);
+  console.error(String(e && e.stack ? e.stack : e));
+  window.__vl = Object.assign(window.__vl || {}, { ready: true, error: String(e && e.message ? e.message : e) });
+};
+window.addEventListener('error', (e) => fail(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+
+async function main() {
+  const canvas = document.getElementById('c');
+  const renderer = createRenderer(canvas, { quality: ['low', 'med', 'high'].includes(q.get('q')) ? q.get('q') : 'high' });
+  const vl = installDebug(renderer, {});
+  let raceFrame = null;
+  if (q.get('race')) {
+    registerVenues(renderer);
+    registerFx(renderer);
+    const slot = resolveSlot(q.get('race').toUpperCase());
+    const track = getTrack(slot.trackId);
+    const stats = core.makeStats({ accel: 35.0, vTop: 56.6, grip: 29.4, brake: 33.5, stabMax: 1.18, stabRec: 0.575, boostDur: 1.56, chargeMul: 1.12 });
+    const race = core.createRace({ mode: 'RACE', track, seed: 1, laps: 3, cars: ['a', 'b', 'c'].map((id, i) => ({ id, driver: 'ai:x', stats, gridSlot: i })) });
+    await renderer.loadRace({ track, venueId: track.venue, cars: ['a', 'b', 'c'].map((id, i) => ({ id, carId: ['nib', 'glint', 'anvil'][i], number: i + 1 })), seed: 1 });
+    const snap = race.snapshot();
+    raceFrame = () => renderer.frame({ prev: snap, cur: snap, alpha: 1, realDt: 1 / 60, events: [] });
+    raceFrame();
+  }
+  const look = {
+    carId: q.get('car') || 'nib', paint: q.get('paint') || undefined, paint2: q.get('paint2') || undefined, finish: q.get('finish') || undefined,
+    livery: q.get('livery') || undefined, glow: q.get('glow') || undefined, focus: q.get('focus') || null,
+    reveal: q.get('reveal') === '1', silhouette: q.get('silhouette') === '1',
+  };
+  if (q.has('az')) { look.az = num('az', 35); look.el = num('el', 16); if (q.has('dist')) look.dist = num('dist', 8.2); }
+  const rect = q.get('rect') ? (([x, y, width, height]) => ({ x, y, width, height }))(q.get('rect').split(',').map(Number)) : undefined;
+  await renderer.showroom(look);
+  const frames = (n, dt = 1 / 30, drag) => { for (let i = 0; i < n; i++) renderer.showroomFrame(dt, drag, rect); return true; };
+  frames(Math.max(1, Math.round(num('t', 1) * 30)));
+  if (q.get('drag')) {
+    const [dx, dy] = q.get('drag').split(',').map(Number);
+    frames(1, 1 / 30, { dx, dy, active: true });
+    frames(2, 1 / 30, { dx: 0, dy: 0, active: false });
+  }
+  for (let i = 0; i < 3; i++) { renderer.showroomFrame(0, undefined, rect); await new Promise((r) => requestAnimationFrame(r)); }
+  vl.info = renderer.info;
+  vl.frames = frames;
+  vl.show = async (l) => { await renderer.showroom({ ...look, ...l }); frames(20); return true; };
+  vl.raceFrame = raceFrame;
+  vl.room = () => { const info = renderer.info; return { calls: info.calls, triangles: info.triangles, tier: info.tier }; };
+  vl.ready = true;
+}
+main().catch(fail);
+</script>
+</body>
+</html>

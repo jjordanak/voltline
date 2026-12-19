@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Standalone harness for the competitive modules (ghost codec / recorder / player, ranked ladder, Daily conditions,
+     versus): proves that src/core/ghost and the three src/meta modules load in a browser and give the same numbers
+     as Node (compare the fingerprint line with `node tools/preview/competitive-check.mjs`). Touches no storage.
+     Run: python3 tools/shot.py --url http://127.0.0.1:8777/tools/preview/competitive.html --wait-ready \
+            --eval "JSON.stringify(window.__vl.fingerprint)" --out /tmp/vl/comp.png -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voltline competitive smoke test</title>
+<style>
+  body { margin: 0; padding: 12px; background: #0b0d14; color: #dfe6ff; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 15px; margin: 0 0 8px; color: #ffe14a; }
+  .ok { color: #6dffb0; } .bad { color: #ff6d7a; } .dim { color: #8b93b5; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>ghost / ranked / daily / versus smoke test</h1>
+<pre id="out">loading…</pre>
+<script type="module">
+import { competitiveFingerprint } from './competitive-check.mjs';
+
+const el = document.getElementById('out');
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+window.__vl = { ready: false, failed: -1, fingerprint: null };
+try {
+  const t0 = performance.now();
+  const out = competitiveFingerprint();
+  const ms = performance.now() - t0;
+  const failed = out.checks.filter((c) => !c.ok).length;
+  el.innerHTML = out.checks.map((c) => `<span class="${c.ok ? 'ok' : 'bad'}">${c.ok ? 'ok  ' : 'FAIL'}</span> ${esc(c.name)} <span class="dim">${esc(c.detail)}</span>`).join('\n')
+    + `\n\n<span class="${failed ? 'bad' : 'ok'}">${out.checks.length - failed} / ${out.checks.length} checks pass</span> <span class="dim">in ${ms.toFixed(0)} ms</span>`
+    + `\n\nfingerprint <span class="dim">${esc(JSON.stringify(out.fingerprint))}</span>`;
+  window.__vl.failed = failed;
+  window.__vl.fingerprint = out.fingerprint;
+  if (failed) console.error(`${failed} competitive checks failed`);
+} catch (e) {
+  el.innerHTML = `<span class="bad">threw: ${esc(e && e.stack ? e.stack : e)}</span>`;
+  console.error(e);
+}
+window.__vl.ready = true;
+</script>
+</body>
+</html>

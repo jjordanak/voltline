@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Standalone harness for src/meta (no renderer): proves the module graph loads in a browser and that the save
+     store works on real localStorage. It never touches a real save: every key is written under "vltest.". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voltline meta smoke test</title>
+<style>
+  body { margin: 0; padding: 12px; background: #0b0d14; color: #dfe6ff; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 15px; margin: 0 0 8px; color: #ffe14a; }
+  .ok { color: #6dffb0; } .bad { color: #ff6d7a; } .dim { color: #8b93b5; }
+  pre { margin: 0; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>src/meta smoke test</h1>
+<pre id="out">loading…</pre>
+<script type="module">
+import * as M from '../../src/meta/index.js';
+
+const lines = [];
+let failed = 0;
+const check = (name, cond, detail = '') => {
+  if (!cond) failed++;
+  lines.push(`<span class="${cond ? 'ok' : 'bad'}">${cond ? 'ok  ' : 'FAIL'}</span> ${name} <span class="dim">${detail}</span>`);
+};
+
+// localStorage behind a test prefix, with the same surface createStore expects.
+const P = 'vltest.';
+const storage = {
+  getItem: (k) => localStorage.getItem(P + k),
+  setItem: (k, v) => localStorage.setItem(P + k, v),
+  removeItem: (k) => localStorage.removeItem(P + k),
+  keys: () => Object.keys(localStorage).filter((k) => k.startsWith(P)).map((k) => k.slice(P.length)),
+};
+for (const k of storage.keys()) storage.removeItem(k);
+
+try {
+  check('module graph loads', Object.keys(M).length > 150, `${Object.keys(M).length} exports, ref source: ${M.REF_INFO.source}`);
+  check('54 events, 10 cars', M.EVENTS.length === 54 && M.CARS.length === 10);
+  check('PR of a maxed Arclight', M.ratingFor('arclight', 6) === 381, String(M.ratingFor('arclight', 6)));
+
+  const store = M.createStore(storage);
+  let { save, source } = store.load();
+  check('fresh save on empty storage', source === 'fresh' && save.rev === 0, `seed ${save.seed}`);
+  save = M.completeTutorial(save).save;
+  const today = M.dayKeyOf(new Date());
+  const cfg = M.eventConfig('L1E1');
+  const result = {
+    resultId: 'smoke_1', context: 'career:L1E1', mode: 'RACE', carId: 'nib', finished: true, fieldSize: 4, gridPos: 3,
+    position: 1, positionAtLapEnd: [2, 1, 1], totalTime: cfg.ref.parTime * 1.05, lapTimes: [21, 19.5, 19.4], bestLap: 19.4,
+    marginToNext: 1.4, fastestLapOfRace: true, deslots: 1, edgeTime: 6, overtakes: 2, boostsFired: 2, distanceM: 1950,
+    laneTime: [20, 20, 20],
+  };
+  const out = M.commitResult(save, result, { today });
+  check('commitResult pays the first-session win', out.ok && out.breakdown.total === 210, JSON.stringify({ purse: out.breakdown.purseCoins, stars: out.breakdown.newStars }));
+  let w = store.write(out.save);
+  check('write to slot a', w.ok && w.slot === 'a' && w.save.rev === 1);
+  w = store.write(M.buyUpgrade(w.save, 'nib', 'motor').save);
+  check('write to slot b', w.ok && w.slot === 'b' && w.save.rev === 2);
+  const re = store.load();
+  check('load returns the newest slot', re.source === 'b' && JSON.stringify(re.save) === JSON.stringify(w.save), `${storage.getItem(M.SAVE_KEYS.b).length} chars`);
+  storage.setItem(M.SAVE_KEYS.b, storage.getItem(M.SAVE_KEYS.b).slice(0, -9));
+  const rec = store.load();
+  check('corrupt slot falls back to the other', rec.source === 'a' && rec.notice === 'slot_recovered' && rec.save.rev === 1);
+  const text = store.exportText(w.save);
+  const imp = store.importPreview(text);
+  check('export / import round trip', imp.ok && imp.summary.coins === w.save.wallet.coins && imp.summary.stars === 2, `${text.length} chars`);
+  check('keys are namespaced', storage.keys().every((k) => k.startsWith('voltline.')), storage.keys().join(', '));
+  for (const k of storage.keys()) storage.removeItem(k);
+} catch (e) {
+  failed++;
+  lines.push(`<span class="bad">EXCEPTION</span> ${e && e.stack ? e.stack : e}`);
+}
+lines.push('', failed ? `<span class="bad">${failed} check(s) failed</span>` : '<span class="ok">all checks passed</span>');
+document.getElementById('out').innerHTML = lines.join('\n');
+window.__vl = { ready: true, failed };
+if (failed) console.error(`meta smoke test: ${failed} check(s) failed`);
+</script>
+</body>
+</html>

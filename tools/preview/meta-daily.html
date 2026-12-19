@@ -1,0 +1,124 @@
+<!doctype html>
+<!-- Standalone harness for the meta-daily modules (missions, streak, Daily Challenge, seasons, achievements,
+     cosmetics shop, mastery): proves that the whole src/meta module graph, extensions included, loads in a browser
+     and that a first session with every hook on survives a round trip through real localStorage.
+     It never touches a real save: every key is written under "vltest.".
+     Run: python3 tools/shot.py --url http://127.0.0.1:8777/tools/preview/meta-daily.html --wait-ready --out /tmp/vl/md.png -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voltline meta-daily smoke test</title>
+<style>
+  body { margin: 0; padding: 12px; background: #0b0d14; color: #dfe6ff; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 15px; margin: 0 0 8px; color: #ffe14a; }
+  .ok { color: #6dffb0; } .bad { color: #ff6d7a; } .dim { color: #8b93b5; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>src/meta daily systems smoke test</h1>
+<pre id="out">loading…</pre>
+<script type="module">
+import * as M from '../../src/meta/index.js';
+
+const lines = [];
+let failed = 0;
+const check = (name, cond, detail = '') => {
+  if (!cond) failed++;
+  lines.push(`<span class="${cond ? 'ok' : 'bad'}">${cond ? 'ok  ' : 'FAIL'}</span> ${name} <span class="dim">${detail}</span>`);
+};
+
+const P = 'vltest.';
+const storage = {
+  getItem: (k) => localStorage.getItem(P + k),
+  setItem: (k, v) => localStorage.setItem(P + k, v),
+  removeItem: (k) => localStorage.removeItem(P + k),
+  keys: () => Object.keys(localStorage).filter((k) => k.startsWith(P)).map((k) => k.slice(P.length)),
+};
+for (const k of storage.keys()) storage.removeItem(k);
+
+let rid = 0;
+const result = (eventId, over = {}) => {
+  const c = M.eventConfig(eventId);
+  const laps = c.laps || 3;
+  const lap = c.ref.parLap * 1.2;
+  const total = c.durationS || laps * lap + 3;
+  return {
+    resultId: `md_${++rid}`, context: `career:${eventId}`, mode: c.mode, carId: 'nib', finished: true, fieldSize: c.fieldSize,
+    gridPos: c.gridPos, position: c.fieldSize, positionAtLapEnd: Array(laps).fill(c.fieldSize), totalTime: total,
+    lapTimes: Array(laps).fill(lap), bestLap: lap, marginToNext: -5, fastestLapOfRace: false, deslots: 1, edgeTime: 3,
+    longestEdgeChain: 1, overtakes: 0, boostsFired: 1, draftTime: 2, hitsGiven: 1, distanceM: 2500, laneTime: [20, 20, 20], ...over,
+  };
+};
+
+try {
+  const n = Object.keys(M).length;
+  check('module graph loads with the extensions', n > 300 && typeof M.dailySpec === 'function', `${n} exports`);
+  check('hooks registered', ['commit:rewards', 'commit:missions', 'commit:achievements', 'purchase', 'rollDay', 'rollDay:after'].every((p) => M.listHooks(p).length > 0),
+    M.HOOK_POINTS.map((p) => `${p}: ${M.listHooks(p).join(' ')}`).join(' | '));
+  check('tables', M.MISSION_TEMPLATES.length === 33 && M.ACHIEVEMENTS.length === 45 && M.ACHIEVEMENT_TIER_TOTAL === 143 && M.ACHIEVEMENT_COIN_TOTAL === 78550
+    && M.COSMETICS.length === 131 && M.COSMETIC_COIN_TOTAL === 32400, '33 templates, 45 achievements / 143 tiers / 78,550, 131 cosmetics / 32,400');
+  check('catalog replaced the namespace check', M.cosmeticKnown('paint.copper') && !M.cosmeticKnown('paint.unobtainium'));
+
+  const today = M.dayKeyOf(new Date());
+  const spec = M.dailySpec(today);
+  const golden = M.dailySpec('2026-12-09');
+  check('dailySpec is the same in the browser as in Node', golden.mode === 'EDGE' && golden.carId === 'nib' && golden.trackSeed === 3272563997 && golden.raceSeed === 2473849023,
+    `2026-12-09: ${golden.mode} ${golden.carId} seed ${golden.trackSeed}`);
+  check('today\'s Daily Challenge', !!spec && spec.context === `daily:${today}`, `${today} ${spec.weekday}: ${spec.mode} in the ${spec.carName} (class ${spec.classId}), track seed ${spec.trackSeed}`);
+
+  const store = M.createStore(storage);
+  let save = store.load().save;
+  save = M.completeTutorial(save).save;
+  let out = M.commitResult(save, result('L1E1', { position: 1, positionAtLapEnd: [2, 1, 1], marginToNext: 1.4, fastestLapOfRace: true, overtakes: 2 }), { today });
+  check('L1E1 win pays purse, stars and Winner\'s Circle I', out.ok && out.breakdown.total === 310 && out.breakdown.achievements.length === 1,
+    JSON.stringify({ total: out.breakdown.total, achievements: out.breakdown.achievements.map((a) => `${a.name} ${a.tier}`) }));
+  save = store.write(out.save).save;
+  out = M.commitResult(save, result('L1E2', { position: 3, boostsFired: 3, overtakes: 3 }), { today });
+  save = store.write(out.save).save;
+  check('missions appear after L1E2 (fixed first-day set)', save.missions.slots.map((m) => m.tpl).join() === 'finish_events,boosts_fired,edge_time',
+    M.missionsView(save, today).slots.map((m) => `${m.diffName}: ${m.text} (${m.reward})`).join(' | '));
+  const medals = M.eventConfig('L1E3').medals;
+  out = M.commitResult(save, result('L1E3', { lapTimes: [medals.bronze - 0.1, medals.bronze + 1, medals.bronze + 2], bestLap: 0, boostsFired: 10, edgeTime: 12 }), { today });
+  save = store.write(out.save).save;
+  check('a mission completes and starts the streak', out.breakdown.missions.length === 1 && out.breakdown.streakCoins === 50 && save.streak.current === 1,
+    JSON.stringify({ missions: out.breakdown.missions, streak: out.breakdown.streakCoins }));
+  const start = M.dailyAttemptStart(save, today);
+  save = store.write(start.save).save;
+  const race = spec.mode === 'RACE' || spec.mode === 'ELIM';
+  const ref = { parLap: 30, parTime: 93, edgeScore: 10000, rushCount: 40 };
+  out = M.commitResult(save, { ...result('L1E1'), resultId: 'md_daily', context: spec.context, mode: spec.mode, carId: spec.carId, fieldSize: race ? 6 : 1, gridPos: race ? 6 : 1,
+    position: race ? 2 : 1, lapTimes: [30.5, 31, 32], bestLap: 30.5, edgeScore: 7300, overtakes: 31 }, { today, extra: { dailyRef: ref } });
+  save = store.write(out.save).save;
+  const rec = save.daily.records[today];
+  check('Daily Challenge: silver pays bronze + silver once', out.ok && out.breakdown.dailyTierCoins === 200 && rec.tier === 2 && rec.attempts === 1 && rec.finishes === 1 && save.daily.completedTotal === 1,
+    JSON.stringify(rec));
+  const buy = M.buyCosmetic(save, 'paint.teal', { equip: { slot: 'paint', carId: 'nib' } });
+  save = store.write(buy.save).save;
+  check('buyCosmetic + equip', buy.ok && M.carLook(save, 'nib').paint === 'paint.teal' && save.cosmetics.owned.includes('paint.teal'), `${buy.price} coins, ${save.wallet.coins} left`);
+  check('earned cosmetics cannot be bought', M.buyCosmetic(save, 'rail.lamp_amber').reason === 'locked', M.cosmeticUnlockText('rail.lamp_amber'));
+  const next = new Date();
+  next.setDate(next.getDate() + 1);
+  const tomorrow = M.dayKeyOf(next);
+  const rolled = M.rollDay(save, tomorrow);
+  check('next day: three new missions, streak due', rolled.rolled && rolled.save.missions.slots.length === 3 && M.streakView(rolled.save, tomorrow).state === 'due',
+    M.missionsView(rolled.save, tomorrow).slots.map((m) => `${m.diffName}: ${m.text}`).join(' | '));
+  const re = store.load();
+  check('round trip through localStorage needs no repair', re.source !== 'fresh' && re.fixes.length === 0 && JSON.stringify(re.save) === JSON.stringify(save),
+    `rev ${re.save.rev}, ${JSON.stringify(re.save).length} chars, slot ${re.source}`);
+  const view = M.achievementsView(save);
+  check('achievements view', view.tiersTotal === 143 && view.tiersPaid >= 1, `${view.tiersPaid} / ${view.tiersTotal} tiers, ${view.coinsPaid} / ${view.coinsTotal} coins`);
+  check('keys are namespaced', storage.keys().every((k) => k.startsWith('voltline.')), storage.keys().join(', '));
+  for (const k of storage.keys()) storage.removeItem(k);
+} catch (e) {
+  failed++;
+  lines.push(`<span class="bad">EXCEPTION</span> ${e && e.stack ? e.stack : e}`);
+}
+lines.push('', failed ? `<span class="bad">${failed} check(s) failed</span>` : '<span class="ok">all checks passed</span>');
+document.getElementById('out').innerHTML = lines.join('\n');
+window.__vl = { ready: true, failed };
+if (failed) console.error(`meta-daily smoke test: ${failed} check(s) failed`);
+</script>
+</body>
+</html>

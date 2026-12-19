@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Standalone harness for the render core (src/render/renderer.js): the real renderer on a real compiled track,
+     driven by a kinematic stand-in for the sim (src/render/debug.js createFakeRace).
+
+     track.html?track=<id|slot>&reverse=&mirror=&cam=chase|far|overhead&s=<station>&cars=<n>
+       track    track id (lamp_loop) or slot (T1 … T11, T6R, T3M)          default lamp_loop
+       s        station of the view's car in metres                         default 40
+       cars     number of cars, 0 … 8                                       default 6
+     Extras:
+       q=low|med|high|auto   quality (default high)        venue=<id>        venue id (unregistered ids use the default venue)
+       t=<s>                 race time: drives the start lights and shader time (default 12; −2.5 shows red lights)
+       lane=<i>              lane of the view's car        frames=<n>        frames rendered before ready (default 3)
+       run=<s>               drive the fake race for this many seconds at 1/60 s steps before the final frames
+       view=split            two views (portrait: top half rotated 180°)
+       follow=<m>            car 1 (the second view's car) trails the view's car by this many metres in its lane
+       carmodel=placeholder  force the stand-in cars       ldr=1             force the LDR fallback
+       lose=1                lose and restore the WebGL context before the final frames (context-loss test)
+       gov=<n>               quality 'auto' from the top of the ladder for n real-time frames; window.__vl.gov lists the steps
+       sim=<s>               drive the REAL sim (src/core createRace, 6 scripted cars, one of them overdriving so it deslots)
+                             to race time s instead of the stand-in; window.__vl.simLog counts the events that were rendered
+       boost=1 rho=<x> stab=<x> arm=<±1> brake=1 hud=0 tilt=0              states of the view's car / HUD on the road
+       free=x,y,z,tx,ty,tz[,fov]   fixed free camera in Three coordinates (beauty shots, aerials)
+     Sets window.__vl.ready when the picture is final (tools/shot.py --wait-ready); window.__vl.info = renderer.info. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Voltline — track preview</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05070D; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #err { position: fixed; left: 8px; top: 8px; right: 8px; color: #FF4258; font: 12px/1.4 monospace; white-space: pre-wrap; }
+</style>
+<script type="importmap">{ "imports": { "three": "../../lib/three.module.js", "three/addons/": "../../lib/addons/" } }</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="err"></div>
+<script type="module">
+import { createRenderer } from '../../src/render/renderer.js';
+import { parseFlags, createFakeRace, installDebug } from '../../src/render/debug.js';
+import { getTrack, resolveSlot, LAYOUTS } from '../../src/core/track/index.js';
+import * as core from '../../src/core/index.js';
+
+const flags = parseFlags(location.search);
+const errBox = document.getElementById('err');
+const fail = (e) => { errBox.textContent = String(e && e.stack ? e.stack : e); console.error(e); };
+window.addEventListener('error', (e) => fail(e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+
+function loadTrack() {
+  if (LAYOUTS[flags.track]) return getTrack(flags.track, { reverse: flags.reverse, mirror: flags.mirror });
+  const slot = resolveSlot(flags.track.toUpperCase());
+  return getTrack(slot.trackId, { reverse: slot.reverse || flags.reverse, mirror: slot.mirror || flags.mirror });
+}
+
+const CAR_IDS = ['nib', 'filament', 'glint', 'arclight', 'nullpoint', 'thimble', 'ratchet', 'skitter'];
+const GLOWS = ['#D9FF3A', '#FF3DAE', '#2DE2FF', '#FFAA1F', '#9B6CFF', '#3DFF9A', '#FF6A3D', '#CBD5E6'];
+
+async function main() {
+  const canvas = document.getElementById('c');
+  const track = loadTrack();
+  const renderer = createRenderer(canvas, {
+    quality: flags.gov ? 'auto' : flags.q, startStep: flags.gov ? 0 : undefined,
+    cars: flags.carmodel === 'placeholder' ? 'placeholder' : 'auto', forceLDR: flags.ldr,
+  });
+  const vl = installDebug(renderer, { flags, track });
+  const fake = createFakeRace(track, { cars: flags.cars });
+  vl.race = fake;
+  const cars = fake.ids.map((id, i) => ({ id, carId: CAR_IDS[i % CAR_IDS.length], glow: GLOWS[i % GLOWS.length], number: i + 1, vTop: fake.vTop }));
+  const W = canvas.clientWidth;
+  const H = canvas.clientHeight;
+  let views = [{ carId: fake.ids[0], camera: flags.cam, tilt: flags.tilt }];
+  if (flags.view === 'split' && fake.ids.length > 1) {
+    views = W < H
+      ? [{ carId: fake.ids[0], camera: flags.cam, rect: { x: 0, y: H / 2, w: W, h: H / 2 } },
+        { carId: fake.ids[1], camera: flags.cam, rect: { x: 0, y: 0, w: W, h: H / 2 }, rotate180: true }]
+      : [{ carId: fake.ids[0], camera: flags.cam, rect: { x: 0, y: 0, w: W / 2, h: H } },
+        { carId: fake.ids[1], camera: flags.cam, rect: { x: W / 2, y: 0, w: W / 2, h: H } }];
+  }
+  await renderer.loadRace({ track, venueId: flags.venue || track.venue, cars, seed: flags.seed, views });
+  renderer.setHud(flags.hud);
+
+  // Real-sim mode: the renderer is fed real snapshots and events (01 §15.3, §15.4) from createRace.
+  const simT = Number(new URLSearchParams(location.search).get('sim') || 0);
+  if (simT > 0) {
+    const stats = core.makeStats({ accel: 35.0, vTop: 56.6, grip: 29.4, brake: 33.5, stabMax: 1.18, stabRec: 0.575, boostDur: 1.56, chargeMul: 1.12 });
+    const race = core.createRace({
+      mode: 'RACE', track, seed: flags.seed, laps: 50,
+      cars: fake.ids.map((id, i) => ({ id, driver: 'ai:preview', stats, gridSlot: i })),
+    });
+    const rhos = [0.95, 0.9, 1.45, 0.85, 0.92, 0.88, 0.9, 0.9];
+    const profiles = fake.ids.map((id, i) => Array.from({ length: track.lanes }, (_, l) => core.referenceProfile(track, race.stats[i], l, { rho: rhos[i], brakeFactor: 0.85 }).vT));
+    const inputs = fake.ids.map(() => ({ throttle: false, lane: 0, boost: false }));
+    const log = {};
+    let pending = [];
+    let sPrev = race.snapshot();
+    let sCur = sPrev;
+    let n = 0;
+    while (sCur.time < simT && n < 120 * 600) {
+      sCur.cars.forEach((c, i) => {
+        const look = c.s + core.REF_LOOK_T * c.v + core.REF_LOOK_M;
+        inputs[i].throttle = sCur.state === 'RUNNING' && c.mode === 'RACING' && c.v < core.tableAt(track, profiles[i][c.lane], look);
+        inputs[i].boost = i === 0 && flags.boost && c.cu > 30;
+      });
+      race.step(inputs);
+      sPrev = sCur;
+      sCur = race.snapshot();
+      for (const e of race.drainEvents()) { pending.push(e); log[e.type] = (log[e.type] || 0) + 1; }
+      n++;
+      // Render every 12th tick (10 Hz of sim time, 0.1 s of camera time) so springs, tumbles and events all run.
+      if (n % 12 === 0) { renderer.frame({ prev: sPrev, cur: sCur, alpha: 1, realDt: 0.1, events: pending }); pending = []; }
+    }
+    vl.race = race;
+    vl.simLog = { ticks: n, time: sCur.time, state: sCur.state, events: log, modes: sCur.cars.map((c) => c.mode), laps: sCur.cars.map((c) => c.lapsDone) };
+    for (let i = 0; i < flags.frames; i++) {
+      renderer.frame({ prev: sPrev, cur: sCur, alpha: 1, realDt: 1 / 60, events: pending });
+      pending = [];
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    vl.info = renderer.info;
+    vl.ready = true;
+    return;
+  }
+
+  fake.place(flags.s, flags.lane, flags.follow);
+  fake.time = flags.t;
+  if (flags.boost) fake.force.boosting = true;
+  if (flags.rho >= 0) fake.force.rho = flags.rho;
+  if (flags.stab >= 0) fake.force.stab = flags.stab;
+  if (flags.brake >= 0) fake.force.brakeLvl = flags.brake;
+  if (flags.arm) fake.force.lc = { state: 'ARMED', dir: Math.sign(flags.arm), count: 1, u: 0, from: 0, to: 0, slope: 0 };
+  if (fake.ids.length && flags.t >= 0) fake.force.mode = 'RACING';
+
+  // Optional free camera: replaces the rig's pose after the renderer placed it (preview only).
+  let freeCam = null;
+  if (flags.free && flags.free.length >= 6 && flags.free.every(Number.isFinite)) {
+    const [x, y, z, tx, ty, tz, fov] = flags.free;
+    freeCam = { x, y, z, tx, ty, tz, fov: fov || 50 };
+    renderer.addSystem({
+      frame(fctx) {
+        const cam = fctx.views[0].camera;
+        cam.position.set(freeCam.x, freeCam.y, freeCam.z);
+        cam.lookAt(freeCam.tx, freeCam.ty, freeCam.tz);
+        cam.fov = freeCam.fov;
+        cam.updateProjectionMatrix();
+        cam.updateMatrixWorld(true);
+        fctx.views[0].tiltGain = 0;
+      },
+    });
+  }
+
+  let prev = fake.snapshot();
+  let cur = prev;
+  const draw = (alpha, realDt, events) => renderer.frame({ prev, cur, alpha, realDt, events: events || [] });
+
+  // Drive the fake race (camera springs, body motion) when asked, at a fixed 1/60 s render step.
+  const steps = Math.round(flags.run * 60);
+  for (let i = 0; i < steps; i++) {
+    prev = cur;
+    fake.step(1 / 60);
+    cur = fake.snapshot();
+    if (i % 20 === 0 || i > steps - 3) draw(1, 1 / 60);
+  }
+
+  if (flags.lose) {
+    draw(1, 1 / 60);
+    const ext = renderer.gl.getContext().getExtension('WEBGL_lose_context');
+    if (ext) {
+      await new Promise((resolve) => {
+        canvas.addEventListener('webglcontextrestored', () => setTimeout(resolve, 50), { once: true });
+        canvas.addEventListener('webglcontextlost', () => setTimeout(() => ext.restoreContext(), 50), { once: true });
+        ext.loseContext();
+      });
+    } else {
+      console.warn('WEBGL_lose_context is not available');
+    }
+  }
+
+  // Governor test: feed real frame intervals and record every step change.
+  if (flags.gov) {
+    vl.gov = [[0, renderer.info.step]];
+    let last = performance.now();
+    for (let i = 0; i < flags.gov; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      const now = performance.now();
+      const before = renderer.info.step;
+      draw(1, (now - last) / 1000);
+      renderer.gl.getContext().finish();
+      last = now;
+      if (renderer.info.step !== before) vl.gov.push([i + 1, renderer.info.step, Math.round(renderer.info.frameMs)]);
+    }
+  }
+
+  for (let i = 0; i < flags.frames; i++) {
+    draw(1, 1 / 60);
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  vl.info = renderer.info;
+  vl.frameOnce = () => draw(1, 1 / 60);
+  vl.setCamera = (name) => { renderer.setCamera(name); draw(1, 1 / 60); };
+  vl.timing = () => {
+    const t0 = performance.now();
+    for (let i = 0; i < 3; i++) draw(1, 1 / 60);
+    renderer.gl.getContext().finish();
+    return (performance.now() - t0) / 3;
+  };
+  vl.ready = true;
+}
+
+main().catch(fail);
+</script>
+</body>
+</html>

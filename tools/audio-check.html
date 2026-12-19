@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Voltline audio — automated check (see tools/audio-check.js for what is measured and how to run it).
+     python3 tools/shot.py --url "http://127.0.0.1:8777/tools/audio-check.html" --wait 2 --wait-ready --timeout 300 \
+         --eval "window.__audioCheck.text"
+     ?only=shots,music,layers,transitions,ambience,car,mix,sim,caps     ?sr=48000 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voltline audio check</title>
+<style>
+  body { margin: 0; padding: 12px; background: #0b0d14; color: #dfe6ff; font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  h1 { font-size: 14px; margin: 0 0 8px; color: #ffe14a; }
+  body.good h1 { color: #6dffb0; }
+  body.bad h1 { color: #ff6d7a; }
+  pre { margin: 0; white-space: pre; overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Voltline audio check</h1>
+<pre id="out">rendering…</pre>
+<script type="module" src="./audio-check.js"></script>
+</body>
+</html>
